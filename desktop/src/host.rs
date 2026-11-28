@@ -377,6 +377,8 @@ where
     let session_fps = Arc::new(AtomicU32::new(config.target_fps.load(Ordering::Relaxed).clamp(6,30)));
     let mut last_adaptation = std::time::Instant::now();
     let mut good_samples = 0u32;
+    let mut pressure_baseline: Option<QueuePressureSample> = None;
+    let mut pressure_epoch = None;
     let actual_encoder=Arc::new(AtomicU32::new(0));
     let video_stats=Arc::new(crate::video::VideoStats::default());
     let encoder_reset = Arc::new(AtomicBool::new(false));
@@ -603,6 +605,10 @@ where
                                     match command.kind.as_str() {
                                         "video_codec" => {
                                             if let Some((avc,full_hd))=command.codec.as_deref().and_then(crate::video::codec_request) {
+                                                if !avc || force_jpeg.load(Ordering::Relaxed) || full_hd_requested.load(Ordering::SeqCst) != full_hd {
+                                                    pressure_baseline = None;
+                                                    good_samples = 0;
+                                                }
                                                 if !avc {
                                                     force_jpeg.store(true, Ordering::SeqCst);
                                                     full_hd_requested.store(false, Ordering::SeqCst);
@@ -625,7 +631,22 @@ where
                                                     if rtt <= 20_000 && fps.is_finite() && (0.0..=120.0).contains(&fps) && drops <= 10_000 {
                                                         let old = bitrate.load(Ordering::Relaxed);
                                                         let old_fps = session_fps.load(Ordering::Relaxed);
-                                                        let (next, next_fps) = adapt_video(old,old_fps,rtt,fps,drops,&mut good_samples);
+                                                        let epoch = video_epoch.load(Ordering::SeqCst);
+                                                        let sample = QueuePressureSample {
+                                                            drops: video_stats.queue_drops.load(Ordering::Relaxed),
+                                                            wait: video_stats.queue_wait.snapshot(),
+                                                        };
+                                                        if pressure_epoch != Some(epoch) {
+                                                            pressure_baseline = None;
+                                                            good_samples = 0;
+                                                            pressure_epoch = Some(epoch);
+                                                        }
+                                                        let pressure = pressure_baseline
+                                                            .map(|before| sample.pressure_since(before))
+                                                            .unwrap_or(QueuePressure::Unknown);
+                                                        pressure_baseline = Some(sample);
+                                                        let (next, next_fps) = adapt_with_pressure(
+                                                            old,old_fps,rtt,fps,drops,pressure,&mut good_samples);
                                                         bitrate.store(next,Ordering::Relaxed);
                                                         session_fps.store(next_fps,Ordering::Relaxed);
                                                         last_adaptation = std::time::Instant::now();
@@ -722,6 +743,45 @@ struct Control {
     decoder_drops: Option<u64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QueuePressure { Unknown, Clear, Elevated, Congested }
+
+#[derive(Clone, Copy)]
+struct QueuePressureSample {
+    drops: u64,
+    wait: crate::video::TimingSample,
+}
+impl QueuePressureSample {
+    fn pressure_since(self, before: Self) -> QueuePressure {
+        let Some(drops) = self.drops.checked_sub(before.drops) else { return QueuePressure::Unknown; };
+        let Some(samples) = self.wait.samples.checked_sub(before.wait.samples) else { return QueuePressure::Unknown; };
+        let Some(total) = self.wait.total_us.checked_sub(before.wait.total_us) else { return QueuePressure::Unknown; };
+        if drops >= 2 { return QueuePressure::Congested; }
+        if samples == 0 { return QueuePressure::Unknown; }
+        let mean = total / samples;
+        if mean >= 66_000 { QueuePressure::Congested }
+        else if drops > 0 || mean >= 25_000 { QueuePressure::Elevated }
+        else { QueuePressure::Clear }
+    }
+}
+
+// Host queue pressure supplements authenticated Viewer feedback. Unknown or
+// elevated pressure must never authorize an increase; a real local backlog
+// can trigger a bounded decrease even when the remote RTT looks healthy.
+fn adapt_with_pressure(bps:u32,fps:u32,rtt:u64,rendered:f64,drops:u64,
+                       pressure:QueuePressure,good:&mut u32)->(u32,u32) {
+    if pressure == QueuePressure::Congested {
+        *good=0;
+        return ((bps*3/4).max(400_000),(fps.saturating_sub(3)).max(10.min(fps)));
+    }
+    if pressure != QueuePressure::Clear {
+        *good=0;
+        let mut isolated=0;
+        return adapt_video(bps,fps,rtt,rendered,drops,&mut isolated);
+    }
+    adapt_video(bps,fps,rtt,rendered,drops,good)
+}
+
 fn adapt_video(bps:u32,fps:u32,rtt:u64,rendered:f64,drops:u64,good:&mut u32)->(u32,u32) {
     if rtt > 450 || drops > 3 || rendered < (fps as f64)*0.45 {
         *good=0;
@@ -740,7 +800,31 @@ fn adapt_video(bps:u32,fps:u32,rtt:u64,rendered:f64,drops:u64,good:&mut u32)->(u
 
 #[cfg(test)]
 mod adaptive_tests {
-    use super::adapt_video;
+    use super::{adapt_video,adapt_with_pressure,QueuePressure,QueuePressureSample};
+    use crate::video::TimingSample;
+    #[test] fn queue_pressure_is_interval_based_and_bounded() {
+        let a=QueuePressureSample{drops:10,wait:TimingSample{total_us:100_000,samples:10}};
+        let sample=|drops,total_us,samples| QueuePressureSample{drops,wait:TimingSample{total_us,samples}};
+        assert_eq!(sample(10,110_000,11).pressure_since(a),QueuePressure::Clear);
+        assert_eq!(sample(11,110_000,11).pressure_since(a),QueuePressure::Elevated);
+        assert_eq!(sample(12,110_000,11).pressure_since(a),QueuePressure::Congested);
+        assert_eq!(sample(10,166_000,11).pressure_since(a),QueuePressure::Congested);
+        assert_eq!(sample(10,100_000,10).pressure_since(a),QueuePressure::Unknown);
+        assert_eq!(sample(9,110_000,11).pressure_since(a),QueuePressure::Unknown);
+    }
+    #[test] fn queue_pressure_blocks_growth_and_forces_downshift() {
+        let mut good=2;
+        assert_eq!(adapt_with_pressure(1_800_000,30,50,30.0,0,QueuePressure::Congested,&mut good),(1_350_000,27));
+        assert_eq!(good,0);
+        for pressure in [QueuePressure::Unknown,QueuePressure::Elevated] {
+            good=2;
+            assert_eq!(adapt_with_pressure(1_800_000,30,50,30.0,0,pressure,&mut good),(1_800_000,30));
+            assert_eq!(good,0);
+        }
+        assert_eq!(adapt_with_pressure(400_000,6,50,6.0,0,QueuePressure::Congested,&mut good),(400_000,6));
+        good=2;
+        assert_eq!(adapt_with_pressure(1_800_000,24,50,24.0,0,QueuePressure::Clear,&mut good),(2_000_000,26));
+    }
     // Deterministic controller input replay, not a network or video benchmark.
     #[test] fn weak_network_step_and_recovery() {
         let (mut bps, mut fps, mut good) = (1_800_000, 30, 0);
