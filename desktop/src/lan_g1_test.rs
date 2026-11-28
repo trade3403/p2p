@@ -858,6 +858,7 @@ struct SessionTimingObservation {
     timing: SessionTiming,
     target_bps: u64,
     target_fps: u64,
+    adaptation: serde_json::Value,
 }
 
 fn timing_interval(samples: &[SessionTimingObservation]) -> serde_json::Value {
@@ -1028,6 +1029,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Peer<S> {
                                 timing,
                                 target_bps: metadata["video_target_bps"].as_u64().expect("target bitrate"),
                                 target_fps: metadata["video_target_fps"].as_u64().expect("target FPS"),
+                                adaptation: metadata["video_adaptation"].clone(),
                             });
                         }
                         protocol::PONG if payload.as_slice() == &expected_ping.to_be_bytes()[..] => {
@@ -1351,6 +1353,27 @@ async fn windows_real_host_negotiated_avc_handoff() {
         if let Ok(path)=std::env::var("P2P_G5B2_REPORT") {
             let path=std::path::Path::new(&path).with_file_name("g6-feedback.json");
             std::fs::write(path,serde_json::to_vec_pretty(&feedback_evidence).unwrap()).expect("feedback evidence");
+        }
+
+        // Inject healthy controller inputs, but never invent local queue counters.
+        // Slow CI hosts may legitimately block recovery; independently replay
+        // every observed decision rather than requiring an artificial clear queue.
+        let mut recovery = Vec::new();
+        for sequence in 2u64..=4 {
+            lan.send(protocol::CONTROL,br#"{"type":"video_feedback","rtt_ms":50,"rendered_fps":6.0,"decoder_drops":0}"#).await;
+            let ping=10+sequence;
+            lan.send(protocol::PING,&ping.to_be_bytes()).await;
+            let (quiet, window)=tokio::join!(relay.sample_avc(6,99,size),lan.observe_avc(6,ping,size,true,false));
+            let last=window.timing_samples.last().expect("recovery metadata");
+            assert_eq!(last.adaptation["sequence"].as_u64(),Some(sequence));
+            assert_eq!(last.target_fps,6);
+            assert!(window.pong && window.decoded_vcl>=2);
+            assert_eq!((quiet.packets,quiet.jpeg_packets,quiet.bytes),(0,0,0));
+            recovery.push(serde_json::json!({"lan":window,"relay":quiet}));
+        }
+        if let Ok(path)=std::env::var("P2P_G5B2_REPORT") {
+            let path=std::path::Path::new(&path).with_file_name("g6-recovery.json");
+            std::fs::write(path,serde_json::to_vec_pretty(&recovery).unwrap()).expect("recovery evidence");
         }
 
         // Abruptly drop LAN. Relay must resume without codec renegotiation.

@@ -384,6 +384,56 @@ def main():
                 all(s["target_fps"]==6 and s["target_bps"] in (1800000,1350000) for s in samples), "feedback metadata mismatch")
         summary["injected_feedback"] = {"before_bps":1800000,"after_bps":1350000,"target_fps":6,
             "decoded_vcl":lan["decoded_vcl"],"scope":"injected feedback, actual Windows AVC; not measured network congestion"}
+        recovery = json.loads(Path(source).with_name("g6-recovery.json").read_text(encoding="utf-8"))
+        require(len(recovery)==3, "recovery windows missing")
+        previous = samples[-1]["adaptation"]
+        require(previous["sequence"]==1 and previous["pressure"]=="unknown" and
+                previous["queue_before"] is None and previous["good_after"]==0 and
+                previous["after_bps"]==1350000 and previous["after_fps"]==6, "initial decision")
+        decisions = []
+        for sequence, window in enumerate(recovery, 2):
+            lan, relay = window["lan"], window["relay"]
+            require(lan["pong"] is True and counter(lan,"decoded_vcl")>=2 and
+                    all(counter(relay,k)==0 for k in ("packets","jpeg_packets","bytes")), "recovery transport")
+            observations = lan["timing_samples"]
+            require(len(observations)>=2, "recovery metadata missing")
+            last = observations[-1]
+            a = last["adaptation"]
+            require(a["sequence"]==sequence and a["rtt_ms"]==50 and a["rendered_fps"]==6.0 and
+                    a["decoder_drops"]==0 and a["fps_ceiling"]==6, "recovery feedback mismatch")
+            require(a["queue_before"]==previous["queue_after"] and a["before_bps"]==previous["after_bps"] and
+                    a["before_fps"]==previous["after_fps"]==6 and a["good_before"]==previous["good_after"], "decision chain")
+            old, new = a["queue_before"], a["queue_after"]
+            drops = new["drops"]-old["drops"]
+            count = new["wait"]["samples"]-old["wait"]["samples"]
+            total = new["wait"]["total_us"]-old["wait"]["total_us"]
+            if min(drops,count,total)<0:
+                pressure = "unknown"
+            elif drops>=2:
+                pressure = "congested"
+            elif count==0:
+                pressure = "unknown"
+            elif total//count>=66000:
+                pressure = "congested"
+            elif drops>0 or total//count>=25000:
+                pressure = "elevated"
+            else:
+                pressure = "clear"
+            bps, streak = a["before_bps"], 0
+            if pressure=="congested":
+                bps = max(400000,bps*3//4)
+            elif pressure=="clear":
+                streak = a["good_before"]+1
+                if streak>=3:
+                    bps, streak = min(4000000,bps+200000), 0
+            require(a["pressure"]==pressure and a["after_bps"]==bps and a["good_after"]==streak and
+                    a["after_fps"]==last["target_fps"]==6 and last["target_bps"]==bps, "independent recovery replay mismatch")
+            decisions.append({"sequence":sequence,"pressure":pressure,"after_bps":bps,"good_after":streak})
+            previous=a
+        summary["recovery"] = {"decisions":decisions,"increase_observed":any(
+            a["lan"]["timing_samples"][-1]["adaptation"]["after_bps"] >
+            a["lan"]["timing_samples"][-1]["adaptation"]["before_bps"] for a in recovery),
+            "scope":"injected healthy feedback with real host queue measurements"}
     encoded = json.dumps(summary, indent=2, allow_nan=False)
     Path(destination).write_text(encoded + "\n", encoding="utf-8")
     print(encoded)
