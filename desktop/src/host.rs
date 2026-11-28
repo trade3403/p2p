@@ -379,6 +379,8 @@ where
     let mut good_samples = 0u32;
     let mut pressure_baseline: Option<QueuePressureSample> = None;
     let mut pressure_epoch = None;
+    let mut adaptation_decision = serde_json::Value::Null;
+    let mut adaptation_count = 0u64;
     let actual_encoder=Arc::new(AtomicU32::new(0));
     let video_stats=Arc::new(crate::video::VideoStats::default());
     let encoder_reset = Arc::new(AtomicBool::new(false));
@@ -508,6 +510,7 @@ where
                         "allow_clipboard": config.allow_clipboard.load(Ordering::SeqCst),
                         "video_target_bps": bitrate.load(Ordering::Relaxed),
                         "video_target_fps": session_fps.load(Ordering::Relaxed),
+                        "video_adaptation": &adaptation_decision,
                         "video_full_hd_gpu_negotiation": true,
                         "video_full_hd_requested": full_hd_requested.load(Ordering::SeqCst),
                         "video_encoder": match actual_encoder.load(Ordering::Relaxed) {
@@ -641,12 +644,27 @@ where
                                                             good_samples = 0;
                                                             pressure_epoch = Some(epoch);
                                                         }
-                                                        let pressure = pressure_baseline
+                                                        let before = pressure_baseline;
+                                                        let pressure = before
                                                             .map(|before| sample.pressure_since(before))
                                                             .unwrap_or(QueuePressure::Unknown);
                                                         pressure_baseline = Some(sample);
-                                                        let (next, next_fps) = adapt_with_pressure(
-                                                            old,old_fps,rtt,fps,drops,pressure,&mut good_samples);
+                                                        let ceiling = config.target_fps.load(Ordering::Relaxed).clamp(6,30);
+                                                        let streak_before = good_samples;
+                                                        let (next, next_fps) = adapt_with_ceiling(
+                                                            old,old_fps,rtt,fps,drops,pressure,&mut good_samples,ceiling);
+                                                        adaptation_count = adaptation_count.saturating_add(1);
+                                                        adaptation_decision = serde_json::json!({
+                                                            "sequence": adaptation_count,
+                                                            "pressure": pressure.label(),
+                                                            "queue_before": before.map(|s| s.evidence()),
+                                                            "queue_after": sample.evidence(),
+                                                            "rtt_ms": rtt, "rendered_fps": fps, "decoder_drops": drops,
+                                                            "before_bps": old, "before_fps": old_fps,
+                                                            "after_bps": next, "after_fps": next_fps,
+                                                            "fps_ceiling": ceiling,
+                                                            "good_before": streak_before, "good_after": good_samples,
+                                                        });
                                                         bitrate.store(next,Ordering::Relaxed);
                                                         session_fps.store(next_fps,Ordering::Relaxed);
                                                         last_adaptation = std::time::Instant::now();
@@ -745,6 +763,11 @@ struct Control {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum QueuePressure { Unknown, Clear, Elevated, Congested }
+impl QueuePressure {
+    fn label(self) -> &'static str {
+        match self { Self::Unknown => "unknown", Self::Clear => "clear", Self::Elevated => "elevated", Self::Congested => "congested" }
+    }
+}
 
 #[derive(Clone, Copy)]
 struct QueuePressureSample {
@@ -752,6 +775,9 @@ struct QueuePressureSample {
     wait: crate::video::TimingSample,
 }
 impl QueuePressureSample {
+    fn evidence(self) -> serde_json::Value {
+        serde_json::json!({"drops":self.drops,"wait":self.wait})
+    }
     fn pressure_since(self, before: Self) -> QueuePressure {
         let Some(drops) = self.drops.checked_sub(before.drops) else { return QueuePressure::Unknown; };
         let Some(samples) = self.wait.samples.checked_sub(before.wait.samples) else { return QueuePressure::Unknown; };
@@ -782,6 +808,12 @@ fn adapt_with_pressure(bps:u32,fps:u32,rtt:u64,rendered:f64,drops:u64,
     adapt_video(bps,fps,rtt,rendered,drops,good)
 }
 
+fn adapt_with_ceiling(bps:u32,fps:u32,rtt:u64,rendered:f64,drops:u64,
+                      pressure:QueuePressure,good:&mut u32,ceiling:u32)->(u32,u32) {
+    let (next, next_fps) = adapt_with_pressure(bps,fps,rtt,rendered,drops,pressure,good);
+    (next,next_fps.min(ceiling.clamp(6,30)))
+}
+
 fn adapt_video(bps:u32,fps:u32,rtt:u64,rendered:f64,drops:u64,good:&mut u32)->(u32,u32) {
     if rtt > 450 || drops > 3 || rendered < (fps as f64)*0.45 {
         *good=0;
@@ -800,7 +832,14 @@ fn adapt_video(bps:u32,fps:u32,rtt:u64,rendered:f64,drops:u64,good:&mut u32)->(u
 
 #[cfg(test)]
 mod adaptive_tests {
-    use super::{adapt_video,adapt_with_pressure,QueuePressure,QueuePressureSample};
+    use super::{adapt_video,adapt_with_pressure,adapt_with_ceiling,QueuePressure,QueuePressureSample};
+    #[test] fn recovery_respects_owner_fps_ceiling() {
+        let mut good=2;
+        assert_eq!(adapt_with_ceiling(1_350_000,6,50,6.0,0,QueuePressure::Clear,&mut good,6),(1_550_000,6));
+        good=2;
+        assert_eq!(adapt_with_ceiling(1_350_000,23,50,23.0,0,QueuePressure::Clear,&mut good,24),(1_550_000,24));
+        assert_eq!(adapt_with_ceiling(1_350_000,24,300,24.0,0,QueuePressure::Unknown,&mut good,12),(1_350_000,12));
+    }
     use crate::video::TimingSample;
     #[test] fn queue_pressure_is_interval_based_and_bounded() {
         let a=QueuePressureSample{drops:10,wait:TimingSample{total_us:100_000,samples:10}};
