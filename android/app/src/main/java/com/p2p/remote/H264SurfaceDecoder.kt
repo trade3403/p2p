@@ -60,6 +60,9 @@ internal class H264SurfaceDecoder(
     private var width = 0
     private var height = 0
     private var lastErrorAt = 0L
+    private val outputPoll = AvcOutputPoll()
+    private var pendingPoll: Runnable? = null
+    private val outputInfo = MediaCodec.BufferInfo()
 
     // Serialize submission and lifecycle posting, including callers from
     // different threads. MediaCodec operations remain on the worker.
@@ -95,13 +98,7 @@ internal class H264SurfaceDecoder(
                     decode(header, g, requireFullHdHardware)
                 }
             } catch (error: Exception) {
-                admissions.beginRecovery(g)
-                closeCodec()
-                val now = SystemClock.elapsedRealtime()
-                if (isCurrent(g) && now - lastErrorAt > 5000) {
-                    lastErrorAt = now
-                    onDecoderError(g, "H.264 解码失败：${error.javaClass.simpleName}")
-                }
+                handleDecoderError(g, error)
             } finally {
                 admissions.complete(ticket)
             }
@@ -161,21 +158,55 @@ internal class H264SurfaceDecoder(
         val inputId = decoder.dequeueInputBuffer(5000L)
         if (inputId < 0) {
             admissions.recordWorkerDrop(g)
-            needsIdr = true
+            closeCodec()
             return
         }
         val input = decoder.getInputBuffer(inputId)
         if (input == null || input.capacity() < accessUnitSize) {
             decoder.queueInputBuffer(inputId, 0, 0, 0, 0)
             admissions.recordWorkerDrop(g)
-            needsIdr = true
+            closeCodec()
             return
         }
         input.clear()
         input.put(packet, 4, accessUnitSize)
         val ptsUs = SystemClock.elapsedRealtimeNanos() / 1000L
         decoder.queueInputBuffer(inputId, 0, accessUnitSize, ptsUs, 0)
-        val info = MediaCodec.BufferInfo()
+        outputPoll.onInput(SystemClock.elapsedRealtime())
+        drainOutput(decoder, g)
+        scheduleOutputPoll(decoder, g)
+    }
+
+    private fun scheduleOutputPoll(decoder: MediaCodec, g: Long) {
+        if (pendingPoll != null || codec !== decoder || !isCurrent(g)) return
+        val delay = outputPoll.nextDelay(SystemClock.elapsedRealtime()) ?: return
+        val task = Runnable {
+            pendingPoll = null
+            if (codec === decoder && isCurrent(g)) {
+                try {
+                    drainOutput(decoder, g)
+                    scheduleOutputPoll(decoder, g)
+                } catch (error: Exception) {
+                    handleDecoderError(g, error)
+                }
+            }
+        }
+        pendingPoll = task
+        if (!handler.postDelayed(task, delay)) pendingPoll = null
+    }
+
+    private fun handleDecoderError(g: Long, error: Exception) {
+        admissions.beginRecovery(g)
+        closeCodec()
+        val now = SystemClock.elapsedRealtime()
+        if (isCurrent(g) && now - lastErrorAt > 5000) {
+            lastErrorAt = now
+            onDecoderError(g, "H.264 解码失败：${error.javaClass.simpleName}")
+        }
+    }
+
+    private fun drainOutput(decoder: MediaCodec, g: Long) {
+        val info = outputInfo
         repeat(6) {
             when (val outputId = decoder.dequeueOutputBuffer(info, 0L)) {
                 MediaCodec.INFO_TRY_AGAIN_LATER -> return
@@ -197,6 +228,9 @@ internal class H264SurfaceDecoder(
     }
 
     private fun closeCodec() {
+        pendingPoll?.let { handler.removeCallbacks(it) }
+        pendingPoll = null
+        outputPoll.reset()
         needsIdr = true
         codecName=""
         hardware=null
