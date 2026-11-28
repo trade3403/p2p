@@ -369,6 +369,21 @@ def main():
     else:
         require(role in ("windows", "android"), "invalid role")
         summary = summarize_release(json.loads(raw), role)
+    if role == "g6-pacing":
+        feedback = json.loads(Path(source).with_name("g6-feedback.json").read_text(encoding="utf-8"))
+        require(feedback.get("scope") == "injected_authenticated_feedback_real_host_avc", "feedback scope")
+        require(feedback.get("input") == {"type":"video_feedback","rtt_ms":600,"rendered_fps":1.0,"decoder_drops":5}, "feedback input mismatch")
+        require(feedback.get("before_bps")==1800000 and feedback.get("after_bps")==1350000 and
+                feedback.get("before_fps")==feedback.get("after_fps")==6, "feedback target mismatch")
+        lan, relay = feedback["lan"], feedback["relay"]
+        require(lan.get("pong") is True and counter(lan,"decoded_vcl")>=2 and
+                counter(lan,"decoded_predictive")>0 and
+                all(counter(relay,k)==0 for k in ("packets","jpeg_packets","bytes")), "feedback transport evidence")
+        samples = lan["timing_samples"]
+        require(len(samples)>=2 and samples[-1]["target_bps"]==1350000 and
+                all(s["target_fps"]==6 and s["target_bps"] in (1800000,1350000) for s in samples), "feedback metadata mismatch")
+        summary["injected_feedback"] = {"before_bps":1800000,"after_bps":1350000,"target_fps":6,
+            "decoded_vcl":lan["decoded_vcl"],"scope":"injected feedback, actual Windows AVC; not measured network congestion"}
     encoded = json.dumps(summary, indent=2, allow_nan=False)
     Path(destination).write_text(encoded + "\n", encoding="utf-8")
     print(encoded)

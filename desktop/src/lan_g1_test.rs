@@ -856,6 +856,8 @@ struct SessionTimingObservation {
     encoder: String,
     capture_backend: String,
     timing: SessionTiming,
+    target_bps: u64,
+    target_fps: u64,
 }
 
 fn timing_interval(samples: &[SessionTimingObservation]) -> serde_json::Value {
@@ -1024,6 +1026,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Peer<S> {
                                 encoder: metadata["video_encoder"].as_str().unwrap_or("unknown").to_owned(),
                                 capture_backend: metadata["capture_backend"].as_str().unwrap_or("unknown").to_owned(),
                                 timing,
+                                target_bps: metadata["video_target_bps"].as_u64().expect("target bitrate"),
+                                target_fps: metadata["video_target_fps"].as_u64().expect("target FPS"),
                             });
                         }
                         protocol::PONG if payload.as_slice() == &expected_ping.to_be_bytes()[..] => {
@@ -1324,6 +1328,30 @@ async fn windows_real_host_negotiated_avc_handoff() {
         assert!(stable_after.lan_bytes > stable_before.lan_bytes
             && stable_after.lan_frames >= stable_before.lan_frames + 2);
         assert!(stable_after.suppressed > stable_before.suppressed);
+
+        // Exercise the production authenticated feedback path on real AVC.
+        // These are deliberately injected controller inputs, not measured RTT.
+        let feedback = br#"{"type":"video_feedback","rtt_ms":600,"rendered_fps":1.0,"decoder_drops":5}"#;
+        assert_eq!(direct.timing_samples.last().unwrap().target_bps,1_800_000);
+        lan.send(protocol::CONTROL,feedback).await;
+        lan.send(protocol::PING,&6u64.to_be_bytes()).await;
+        let (quiet, congested) = tokio::join!(relay.sample_avc(10,99,size),lan.observe_avc(10,6,size,true,false));
+        let final_profile=congested.timing_samples.last().expect("feedback metadata missing");
+        let feedback_evidence=serde_json::json!({
+            "scope":"injected_authenticated_feedback_real_host_avc",
+            "input":serde_json::from_slice::<serde_json::Value>(feedback).unwrap(),
+            "before_bps":1_800_000,"before_fps":6,
+            "after_bps":final_profile.target_bps,"after_fps":final_profile.target_fps,
+            "lan":congested,"relay":quiet
+        });
+        assert_eq!(final_profile.target_bps,1_350_000);
+        assert_eq!(final_profile.target_fps,6);
+        assert!(congested.pong && congested.decoded_vcl>=2 && congested.decoded_predictive>0);
+        assert_eq!((quiet.packets,quiet.jpeg_packets,quiet.bytes),(0,0,0));
+        if let Ok(path)=std::env::var("P2P_G5B2_REPORT") {
+            let path=std::path::Path::new(&path).with_file_name("g6-feedback.json");
+            std::fs::write(path,serde_json::to_vec_pretty(&feedback_evidence).unwrap()).expect("feedback evidence");
+        }
 
         // Abruptly drop LAN. Relay must resume without codec renegotiation.
         drop(lan);
