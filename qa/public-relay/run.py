@@ -494,6 +494,13 @@ def android():
             stable["relay_bytes"]==restored["relay_bytes"] and stable["lan_bytes"]>restored["lan_bytes"] and
             stable["rendered"]>restored["rendered"] and stable["surface_frames"]>restored["surface_frames"] and
             stable["batches"]==1,"Automatic readmission transport/decoder evidence invalid")
+    tail=native.get("metrics",{}).get("avc_single_input_tail",{})
+    require(tail.get("idr_inputs")==2 and tail.get("predictive_inputs")==1 and
+            tail.get("first_outputs")==1 and tail.get("first_surface_frames",0)>=1 and
+            tail.get("first_output_observed_ms",-1)>=0 and tail.get("predictive_only_output_delta")==0 and
+            tail.get("recovered_outputs")==1 and tail.get("surface_frames",0)>=2 and
+            tail.get("surface_errors")==0 and tail.get("decoder_errors")==0,
+            "Mandatory single-input AVC output and reset evidence incomplete")
     switches=native.get("metrics",{}).get("lan_avc_resolution_switches",[])
     require(len(switches)==2 and [(s.get("width"),s.get("height")) for s in switches]==[(640,360),(320,240)],
             "Mandatory AVC resolution switch evidence missing")

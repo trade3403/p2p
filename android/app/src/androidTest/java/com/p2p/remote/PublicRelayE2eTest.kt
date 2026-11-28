@@ -963,6 +963,44 @@ class PublicRelayE2eTest {
             val units=loadAvcFixture("ci-lan-avc.bin",320,240)
             val alternate=loadAvcFixture("ci-lan-avc-alt.bin",640,360)
             command("disconnectViewer")
+            stage="avc_single_input_tail"
+            val tailEvidence=JSONObject()
+            metrics.put("avc_single_input_tail",tailEvidence)
+            AvcSurfaceConsumer().use { tailSurface ->
+                val outputs=AtomicLong()
+                val errors=AtomicLong()
+                val decoder=H264SurfaceDecoder({ outputs.incrementAndGet() }, { _,_ -> errors.incrementAndGet() })
+                try {
+                    decoder.attachSurface(tailSurface.surface)
+                    val start=SystemClock.elapsedRealtime()
+                    decoder.offer(units.first())
+                    await("single AVC input actual output",10_000) {
+                        outputs.get()==1L && tailSurface.frames>=1L
+                    }
+                    tailEvidence.put("first_output_observed_ms",SystemClock.elapsedRealtime()-start)
+                    tailEvidence.put("first_outputs",outputs.get()).put("first_surface_frames",tailSurface.frames)
+                    decoder.reset()
+                    val retired=outputs.get()
+                    // A predictive-only unit cannot start a new codec generation.
+                    val predictive=units.first { !requireNotNull(AvcPayload.parse(it)).hasSelfContainedIdr() }
+                    decoder.offer(predictive)
+                    Thread.sleep(250)
+                    tailEvidence.put("predictive_only_output_delta",outputs.get()-retired)
+                    assertEquals(retired,outputs.get())
+                    decoder.offer(units.first())
+                    await("single AVC input after reset",10_000) {
+                        outputs.get()==retired+1 && tailSurface.frames>=2L
+                    }
+                    tailEvidence.put("recovered_outputs",outputs.get()-retired)
+                        .put("surface_frames",tailSurface.frames).put("surface_errors",tailSurface.errors)
+                        .put("decoder_errors",errors.get()).put("idr_inputs",2).put("predictive_inputs",1)
+                    assertEquals(0L,tailSurface.errors)
+                    assertEquals(0L,errors.get())
+                } finally {
+                    decoder.close()
+                }
+            }
+            stage="lan_avc_setup"
             val consumer=AvcSurfaceConsumer()
             avcConsumer=consumer
             main { engine!!.attachVideoSurface(consumer.surface) }
