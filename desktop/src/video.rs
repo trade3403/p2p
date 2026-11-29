@@ -240,6 +240,35 @@ fn frame_pacing_has_precise_period_and_no_catchup_debt() {
         (Duration::from_nanos(32_333_334), false));
 }
 
+// Apply reductions immediately. Coalesce recovery increases within six seconds
+// of the previous applied profile change; an existing mandatory reset can apply
+// the pending profile without introducing another encoder restart.
+#[cfg(any(windows,test))]
+fn encoder_profile(requested: (u32,u32), applied: (u32,u32),
+                   since_change: Duration, mandatory_reset: bool) -> (u32,u32) {
+    if mandatory_reset || applied.0==0 || applied.1==0 ||
+        requested.0<applied.0 || requested.1<applied.1 ||
+        since_change>=Duration::from_secs(6) {
+        requested
+    } else {
+        applied
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn encoder_profile_coalesces_increases_but_not_recovery_or_reductions() {
+    let old=(1_350_000,24);
+    let up=(1_550_000,26);
+    assert_eq!(encoder_profile(up,old,Duration::from_secs(5),false),old);
+    assert_eq!(encoder_profile(up,old,Duration::from_secs(6),false),up);
+    assert_eq!(encoder_profile(up,old,Duration::ZERO,true),up);
+    assert_eq!(encoder_profile((1_000_000,24),old,Duration::ZERO,false),(1_000_000,24));
+    assert_eq!(encoder_profile((1_550_000,12),old,Duration::ZERO,false),(1_550_000,12));
+    assert_eq!(encoder_profile(up,(0,0),Duration::ZERO,false),up);
+    assert_eq!(encoder_profile(old,old,Duration::from_secs(60),false),old);
+}
+
 #[cfg(windows)]
 pub fn spawn_frames(
     monitor: Arc<AtomicUsize>,
@@ -270,6 +299,7 @@ pub fn spawn_frames(
         let mut previous_monitor = usize::MAX;
         let mut frames_since_reset = 0u32;
         let mut previous_profile = (0u32,0u32);
+        let mut profile_changed_at = Instant::now();
         let mut previous_epoch = None;
 
         while !tx.is_closed() {
@@ -291,16 +321,20 @@ pub fn spawn_frames(
                 && !force_jpeg.load(Ordering::Relaxed);
             let full_hd=active_h264 && full_hd_requested.load(Ordering::SeqCst);
             let selected = monitor.load(Ordering::Relaxed);
-            let profile = (bitrate.load(Ordering::Relaxed).clamp(400_000,4_000_000),
+            let requested_profile = (bitrate.load(Ordering::Relaxed).clamp(400_000,4_000_000),
                            target_fps.load(Ordering::Relaxed).clamp(5,30));
             let requested_reset = encoder_reset.swap(false, Ordering::AcqRel);
-            if active_h264 != previous_h264
+            let mandatory_reset = active_h264 != previous_h264
                 || full_hd!=previous_full_hd
                 || epoch_changed
                 || (active_h264 && requested_reset)
                 || selected != previous_monitor
-                || (active_h264 && ((gpu.is_none() && hardware.is_none() && frames_since_reset >= profile.1) || previous_profile != profile))
-            {
+                || (active_h264 && gpu.is_none() && hardware.is_none() &&
+                    frames_since_reset >= previous_profile.1.max(1));
+            let profile = encoder_profile(requested_profile, previous_profile,
+                profile_changed_at.elapsed(), mandatory_reset ||
+                (encoder.is_none() && hardware.is_none() && gpu.is_none()));
+            if mandatory_reset || (active_h264 && previous_profile != profile) {
                 // New encoder emits fresh SPS/PPS and a decodable IDR. Repeated
                 // every 30 frames so a newly attached Android viewer can recover.
                 encoder = None;
@@ -317,6 +351,7 @@ pub fn spawn_frames(
                 previous_h264 = active_h264;
                 previous_full_hd=full_hd;
                 previous_monitor = selected;
+                if previous_profile != profile { profile_changed_at = Instant::now(); }
                 previous_profile = profile;
                 previous_epoch = Some(frame_epoch);
             }
@@ -352,8 +387,8 @@ pub fn spawn_frames(
                 }
             }
 
-            // Use the same target as this iteration's encoder profile. A target
-            // change takes effect with the next iteration, not mid-frame.
+            // Pace at the applied encoder profile, not a pending increase.
+            // Reductions and mandatory resets are handled at the iteration boundary.
             let work = started.elapsed();
             let (delay, missed) = frame_pacing(frame_budget(active_h264, profile.1), work);
             stats.frame_work.record_us(work.as_micros().min(u64::MAX as u128) as u64);
