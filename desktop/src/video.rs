@@ -30,7 +30,7 @@ pub struct VideoStats {
 }
 
 // Last successfully initialized AVC configuration, not measured throughput.
-#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct EncoderLifecycleSample {
     pub applied_bps: u32,
     pub applied_fps: u32,

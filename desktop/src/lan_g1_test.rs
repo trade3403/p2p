@@ -849,6 +849,7 @@ struct SessionTiming {
     encode_stages: std::collections::BTreeMap<String,crate::video::TimingSample>,
     frame_work: crate::video::TimingSample,
     frame_budget_misses: u64,
+    encoder_lifecycle: crate::video::EncoderLifecycleSample,
 }
 #[derive(Debug, serde::Serialize)]
 struct SessionTimingObservation {
@@ -1346,6 +1347,14 @@ async fn windows_real_host_negotiated_avc_handoff() {
             "after_bps":final_profile.target_bps,"after_fps":final_profile.target_fps,
             "lan":congested,"relay":quiet
         });
+        let before_lifecycle = &direct.timing_samples.last().unwrap().timing.encoder_lifecycle;
+        let after_lifecycle = &final_profile.timing.encoder_lifecycle;
+        assert_eq!((before_lifecycle.applied_bps,before_lifecycle.applied_fps),(1_800_000,6));
+        assert_eq!((after_lifecycle.applied_bps,after_lifecycle.applied_fps),(1_350_000,6));
+        assert!(after_lifecycle.successful_initializations > before_lifecycle.successful_initializations);
+        assert!(after_lifecycle.rebuilds > before_lifecycle.rebuilds);
+        assert!(after_lifecycle.configuration_switches > before_lifecycle.configuration_switches);
+        assert!(after_lifecycle.successful_init_us >= before_lifecycle.successful_init_us);
         assert_eq!(final_profile.target_bps,1_350_000);
         assert_eq!(final_profile.target_fps,6);
         assert!(congested.pong && congested.decoded_vcl>=2 && congested.decoded_predictive>0);

@@ -357,6 +357,36 @@ def summarize_release(report, role):
     return summary
 
 
+def validate_encoder_lifecycle(samples):
+    require(len(samples) >= 2, "encoder lifecycle samples missing")
+    keys = ("successful_initializations", "rebuilds", "configuration_switches", "successful_init_us")
+    previous = None
+    for sample in samples:
+        s = sample["timing"].get("encoder_lifecycle")
+        require(isinstance(s, dict), "encoder lifecycle missing")
+        n, rebuilds, switches, elapsed = (counter(s, k) for k in keys)
+        bps, fps = counter(s, "applied_bps"), counter(s, "applied_fps")
+        require(n > 0 and rebuilds == n - 1 and switches <= rebuilds,
+                "encoder lifecycle count invariant")
+        require(400000 <= bps <= 4000000 and 5 <= fps <= 30,
+                "applied AVC profile out of range")
+        if previous is not None:
+            dn, dr, ds, dt = (delta(previous, s, k) for k in keys)
+            require(dn == dr and ds <= dn, "encoder lifecycle delta invariant")
+            if dn == 0:
+                require(dt == 0, "initialization time changed without initialization")
+            if (bps, fps) != (previous["applied_bps"], previous["applied_fps"]):
+                require(ds > 0, "profile changed without successful configuration switch")
+        previous = s
+    first = samples[0]["timing"]["encoder_lifecycle"]
+    result = {k: delta(first, previous, k) for k in keys}
+    n = result["successful_initializations"]
+    result["mean_successful_init_us"] = result["successful_init_us"] / n if n else None
+    result["first"] = first
+    result["last"] = previous
+    return result
+
+
 def main():
     role, source, destination = sys.argv[1:]
     raw = Path(source).read_text(encoding="utf-8")
@@ -382,6 +412,19 @@ def main():
         samples = lan["timing_samples"]
         require(len(samples)>=2 and samples[-1]["target_bps"]==1350000 and
                 all(s["target_fps"]==6 and s["target_bps"] in (1800000,1350000) for s in samples), "feedback metadata mismatch")
+        stable = next(row["data"]["lan"]["timing_samples"]
+                      for row in map(json.loads, filter(str.strip, raw.splitlines()))
+                      if row["stage"] == "lan_stable")
+        lifecycle = validate_encoder_lifecycle(stable + samples)
+        before = stable[-1]["timing"]["encoder_lifecycle"]
+        after = samples[-1]["timing"]["encoder_lifecycle"]
+        require((before["applied_bps"], before["applied_fps"]) == (1800000, 6) and
+                (after["applied_bps"], after["applied_fps"]) == (1350000, 6),
+                "applied downshift mismatch")
+        require(all(delta(before, after, k) > 0 for k in
+                    ("successful_initializations", "rebuilds", "configuration_switches")),
+                "no successful downshift initialization observed")
+        summary["encoder_lifecycle"] = lifecycle
         summary["injected_feedback"] = {"before_bps":1800000,"after_bps":1350000,"target_fps":6,
             "decoded_vcl":lan["decoded_vcl"],"scope":"injected feedback, actual Windows AVC; not measured network congestion"}
         recovery = json.loads(Path(source).with_name("g6-recovery.json").read_text(encoding="utf-8"))
@@ -397,6 +440,8 @@ def main():
                     all(counter(relay,k)==0 for k in ("packets","jpeg_packets","bytes")), "recovery transport")
             observations = lan["timing_samples"]
             require(len(observations)>=2, "recovery metadata missing")
+            validate_encoder_lifecycle(samples + observations)
+            samples = observations
             last = observations[-1]
             a = last["adaptation"]
             require(a["sequence"]==sequence and a["rtt_ms"]==50 and a["rendered_fps"]==6.0 and

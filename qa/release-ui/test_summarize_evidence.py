@@ -1,6 +1,6 @@
 import json
 import unittest
-from summarize_evidence import summarize_g1, summarize_g5b2, summarize_release
+from summarize_evidence import summarize_g1, summarize_g5b2, summarize_release, validate_encoder_lifecycle
 
 
 def g1():
@@ -52,6 +52,27 @@ def actual_g5b2():
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_encoder_lifecycle_validation(self):
+        # Synthetic counters test the validator only, not performance evidence.
+        def sample(n, switches, bps, elapsed):
+            return {"timing": {"encoder_lifecycle": dict(
+                applied_bps=bps, applied_fps=6, successful_initializations=n,
+                rebuilds=n-1, configuration_switches=switches,
+                successful_init_us=elapsed)}}
+        before = sample(2, 0, 1800000, 200)
+        after = sample(3, 1, 1350000, 350)
+        result = validate_encoder_lifecycle([before, after])
+        self.assertEqual(result["mean_successful_init_us"], 150)
+        self.assertEqual(result["configuration_switches"], 1)
+        with self.assertRaises(ValueError):
+            validate_encoder_lifecycle([before, sample(3, 0, 1350000, 350)])
+        with self.assertRaises(ValueError):
+            validate_encoder_lifecycle([after, before])
+        with self.assertRaises(ValueError):
+            validate_encoder_lifecycle([before, sample(2, 0, 1800000, 201)])
+        with self.assertRaises(ValueError):
+            validate_encoder_lifecycle([before, {"timing": {}}])
+
     def test_actual_g5b2(self):
         result = summarize_g5b2(actual_g5b2())
         self.assertEqual(result["received_avc_packets"], 26)
