@@ -52,6 +52,35 @@ def actual_g5b2():
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_three_hour_windows_evidence(self):
+        # Constructed values test the validator only; never performance evidence.
+        raw = dict(role="windows", passed=True, requested_stability_seconds=10800,
+                   recording_enabled=False, peer_stability_elapsed_seconds=10801,
+                   peer_stability_sample_count=360, avc_stability_text_verified=True)
+        self.assertEqual(summarize_release(raw, "windows")["peer_stability"]["sample_count"], 360)
+        raw["peer_stability_sample_count"] = 359
+        with self.assertRaises(ValueError):
+            summarize_release(raw, "windows")
+    def test_three_hour_android_evidence(self):
+        raw = report()
+        raw["requested_stability_seconds"] = 10800
+        raw["recording_enabled"] = False
+        del raw["recording"]
+        stable = raw["avc_stability"]
+        baseline = stable["baseline"]
+        stable.update(minimum_elapsed_seconds=10800, expected_samples=360,
+                      elapsed_seconds=10800, rendered_frame_delta=108000,
+                      observed_average_render_fps=10, rtt_min_ms=21, rtt_max_ms=380)
+        stable["samples"] = [dict(baseline, elapsed_seconds=i*30,
+                                  frames=100+i*300, host_encoded_frames=200+i*300,
+                                  rtt=20+i, viewer_relay_video_bytes=1000+i*1000,
+                                  host_relay_video_bytes=2000+i*1000)
+                             for i in range(1,361)]
+        self.assertEqual(summarize_release(raw, "android")["stability"]["sample_count"],360)
+        stable["samples"].pop()
+        with self.assertRaises(ValueError):
+            summarize_release(raw, "android")
+
     def test_capture_backpressure_validation(self):
         from summarize_evidence import validate_capture_backpressure
         def sample(skips, drops):

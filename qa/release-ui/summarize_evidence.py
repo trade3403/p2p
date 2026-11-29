@@ -285,7 +285,7 @@ def recording(report):
 def summarize_release(report, role):
     require(report.get("passed") is True and report.get("role") == role, "release UI did not pass")
     duration = counter(report, "requested_stability_seconds")
-    require(duration in (300, 1800), "unexpected stability duration")
+    require(duration in (300, 1800, 10800), "unexpected stability duration")
     summary = {"schema_version": 1, "scope": "release UI on CI runners; not physical display latency",
                "role": role, "requested_stability_seconds": duration}
     if report.get("recording_enabled") is False:

@@ -18,7 +18,7 @@ on:
       stability_minutes:
         description: Continuous AVC stability observation (minutes)
         type: choice
-        options: ['5', '30']
+        options: ['5', '30', '180']
         default: '5'
 
 permissions:
@@ -518,7 +518,7 @@ jobs:
     needs: [windows, android]
     if: github.ref == 'refs/heads/feature/v0.21-h264-performance'
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 270
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -533,7 +533,7 @@ jobs:
       - name: Install and drive actual release Windows app
         env:
           RELAY_ACCESS_TOKEN: ${{ secrets.RELAY_ACCESS_TOKEN }}
-          P2P_STABILITY_SECONDS: ${{ ((github.event_name == 'workflow_dispatch' && inputs.stability_minutes == '30') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[soak-30]'))) && '1800' || '300' }}
+          P2P_STABILITY_SECONDS: ${{ ((github.event_name == 'workflow_dispatch' && inputs.stability_minutes == '180') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[soak-180]'))) && '10800' || ((github.event_name == 'workflow_dispatch' && inputs.stability_minutes == '30') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[soak-30]'))) && '1800' || '300' }}
         run: python qa/release-ui/run.py windows
       - name: Validate actual Windows release UI report
         run: python qa/release-ui/summarize_evidence.py windows evidence/release-ui-windows/report.json evidence/release-ui-windows/performance-summary.json
@@ -550,7 +550,7 @@ jobs:
     needs: [windows, android]
     if: github.ref == 'refs/heads/feature/v0.21-h264-performance'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 270
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -571,7 +571,7 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         env:
           RELAY_ACCESS_TOKEN: ${{ secrets.RELAY_ACCESS_TOKEN }}
-          P2P_STABILITY_SECONDS: ${{ ((github.event_name == 'workflow_dispatch' && inputs.stability_minutes == '30') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[soak-30]'))) && '1800' || '300' }}
+          P2P_STABILITY_SECONDS: ${{ ((github.event_name == 'workflow_dispatch' && inputs.stability_minutes == '180') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[soak-180]'))) && '10800' || ((github.event_name == 'workflow_dispatch' && inputs.stability_minutes == '30') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[soak-30]'))) && '1800' || '300' }}
         with:
           api-level: 35
           arch: x86_64

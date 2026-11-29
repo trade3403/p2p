@@ -43,8 +43,8 @@ COORD_ERROR=None
 MARKER="P2P-V021-PUBLIC-UI-"+os.environ.get("GITHUB_RUN_ID","local")
 PACKAGE="com.p2p.remote.p2p_remote_ui"
 STABILITY_SECONDS=int(os.environ.get("P2P_STABILITY_SECONDS","300"))
-if STABILITY_SECONDS not in (300,1800):
-    raise ValueError("Stability duration must be 300 or 1800 seconds")
+if STABILITY_SECONDS not in (300,1800,10800):
+    raise ValueError("Stability duration must be 300, 1800 or 10800 seconds")
 REPORT["requested_stability_seconds"]=STABILITY_SECONDS
 
 def require(value,reason):
@@ -537,12 +537,13 @@ def recovery_step(baseline):
     return verified
 
 def stability_step():
-    """Continuous real AVC observation after reconnect; default 5 min, extended 30 min."""
+    """Continuous real AVC observation after reconnect; default 5 min, extended 30 or 180 min."""
     baseline=read_avc_metrics()
     intervals=STABILITY_SECONDS//30
     evidence={"scope":"Continuous post-recovery release UI observation; sampled diagnostics, not continuous photon measurements or 24h proof",
               "minimum_elapsed_seconds":STABILITY_SECONDS,"expected_samples":intervals,"baseline":baseline,"samples":[]}
     REPORT["avc_stability"]=evidence
+    (OUT/"stability-samples.jsonl").write_text("",encoding="utf-8")
     started=time.monotonic()
     previous=baseline
     # The same connection and native counters must survive the entire interval.
@@ -553,6 +554,9 @@ def stability_step():
         sample=read_avc_metrics()
         elapsed=time.monotonic()-started
         evidence["samples"].append({"elapsed_seconds":round(elapsed,3),**sample})
+        # Preserve actual partial evidence even if the runner is interrupted.
+        with (OUT/"stability-samples.jsonl").open("a",encoding="utf-8") as stream:
+            stream.write(json.dumps({"index":index,**evidence["samples"][-1]},allow_nan=False)+"\n")
         print("STABILITY",index,"/",intervals,"elapsed_s",round(elapsed,1),"frames",sample["frames"],"fps",sample["fps"],"rtt_ms",sample["rtt"],flush=True)
         require(sample["relay_socket_opens"]==baseline["relay_socket_opens"] and
                 sample["relay_retry_events"]==baseline["relay_retry_events"],
@@ -562,6 +566,7 @@ def stability_step():
         require(sample["fps"]>0 and sample["bps"]>0 and sample["rtt"]>=0,
                 "No valid live throughput/RTT in stability interval")
         require(sample["drops"]>=previous["drops"],"Decoder drop counter unexpectedly reset")
+        require(not COORD_ERROR,"Test coordinator reader failed: "+str(COORD_ERROR))
         previous=sample
         send("stability_progress",index=index,frames=sample["frames"])
     elapsed=time.monotonic()-started
