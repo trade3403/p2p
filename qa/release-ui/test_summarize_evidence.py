@@ -52,6 +52,21 @@ def actual_g5b2():
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_capture_backpressure_validation(self):
+        from summarize_evidence import validate_capture_backpressure
+        def sample(skips, drops):
+            return {"timing": {"capture_backpressure_skips": skips, "queue_drops": drops}}
+        self.assertEqual(validate_capture_backpressure([sample(0, 0), sample(0, 0)]),
+                         {"capture_backpressure_skips": 0, "queue_drops": 0})
+        self.assertEqual(validate_capture_backpressure([sample(1, 1), sample(4, 3)]),
+                         {"capture_backpressure_skips": 3, "queue_drops": 2})
+        for invalid in ([sample(2, 2), sample(1, 3)],
+                        [sample(1, 2), sample(2, 1)],
+                        [sample(0, 0), {"timing": {"queue_drops": 0}}],
+                        [sample(0, 0), sample(-1, 0)]):
+            with self.assertRaises(ValueError):
+                validate_capture_backpressure(invalid)
+
     def test_encoder_lifecycle_validation(self):
         # Synthetic counters test the validator only, not performance evidence.
         def sample(n, switches, bps, elapsed):

@@ -846,6 +846,7 @@ struct SessionTiming {
     send: crate::video::TimingSample,
     queue_wait: crate::video::TimingSample,
     queue_drops: u64,
+    capture_backpressure_skips: u64,
     encode_stages: std::collections::BTreeMap<String,crate::video::TimingSample>,
     frame_work: crate::video::TimingSample,
     frame_budget_misses: u64,
@@ -882,6 +883,7 @@ fn timing_interval(samples: &[SessionTimingObservation]) -> serde_json::Value {
         let (a,b) = (&pair[0].timing,&pair[1].timing);
         assert!(b.frame_work.delta(a.frame_work).is_some());
         assert!(b.frame_budget_misses >= a.frame_budget_misses);
+        assert!(b.capture_backpressure_skips >= a.capture_backpressure_skips);
     }
     let (a,b) = (&first.timing,&last.timing);
     let elapsed = (last.observed_ms-first.observed_ms) as f64;
@@ -908,6 +910,7 @@ fn timing_interval(samples: &[SessionTimingObservation]) -> serde_json::Value {
         "capture":stage(a.capture,b.capture),"encode":stage(a.encode,b.encode),
         "send":stage(a.send,b.send),"queue_wait":stage(a.queue_wait,b.queue_wait),
         "queue_drops":b.queue_drops-a.queue_drops,
+        "capture_backpressure_skips":b.capture_backpressure_skips-a.capture_backpressure_skips,
         "encode_stages":stages,
         "frame_work":stage(a.frame_work,b.frame_work),
         "frame_budget_misses":b.frame_budget_misses-a.frame_budget_misses,

@@ -357,6 +357,25 @@ def summarize_release(report, role):
     return summary
 
 
+def validate_capture_backpressure(samples):
+    # Independently loaded atomics can differ briefly at a sample boundary.
+    # Do not require equality between skip and congestion counters.
+    require(len(samples) >= 2, "backpressure metadata missing")
+    key = "capture_backpressure_skips"
+    previous = None
+    for sample in samples:
+        timing = sample["timing"]
+        counter(timing, key)
+        counter(timing, "queue_drops")
+        if previous is not None:
+            delta(previous, timing, key)
+            delta(previous, timing, "queue_drops")
+        previous = timing
+    first = samples[0]["timing"]
+    return {key: delta(first, previous, key),
+            "queue_drops": delta(first, previous, "queue_drops")}
+
+
 def validate_encoder_lifecycle(samples):
     require(len(samples) >= 2, "encoder lifecycle samples missing")
     keys = ("successful_initializations", "rebuilds", "configuration_switches", "successful_init_us")
@@ -416,6 +435,13 @@ def main():
                       for row in map(json.loads, filter(str.strip, raw.splitlines()))
                       if row["stage"] == "lan_stable")
         lifecycle = validate_encoder_lifecycle(stable + samples)
+        stable_backpressure = validate_capture_backpressure(stable)
+        stable_report = next(row["data"]["performance"]["session_timing"]
+                             for row in map(json.loads, filter(str.strip, raw.splitlines()))
+                             if row["stage"] == "lan_stable")
+        require(counter(stable_report, "capture_backpressure_skips") ==
+                stable_backpressure["capture_backpressure_skips"], "backpressure interval mismatch")
+        backpressure_samples = stable + samples
         before = stable[-1]["timing"]["encoder_lifecycle"]
         after = samples[-1]["timing"]["encoder_lifecycle"]
         require((before["applied_bps"], before["applied_fps"]) == (1800000, 6) and
@@ -441,6 +467,7 @@ def main():
             observations = lan["timing_samples"]
             require(len(observations)>=2, "recovery metadata missing")
             validate_encoder_lifecycle(samples + observations)
+            backpressure_samples += observations
             samples = observations
             last = observations[-1]
             a = last["adaptation"]
@@ -475,6 +502,10 @@ def main():
                     a["after_fps"]==last["target_fps"]==6 and last["target_bps"]==bps, "independent recovery replay mismatch")
             decisions.append({"sequence":sequence,"pressure":pressure,"after_bps":bps,"good_after":streak})
             previous=a
+        summary["capture_backpressure"] = {
+            "stable": stable_backpressure,
+            "stable_through_recovery": validate_capture_backpressure(backpressure_samples),
+            "scope": "real host capture opportunities skipped before encoding; zero is valid"}
         summary["recovery"] = {"decisions":decisions,"increase_observed":any(
             a["lan"]["timing_samples"][-1]["adaptation"]["after_bps"] >
             a["lan"]["timing_samples"][-1]["adaptation"]["before_bps"] for a in recovery),
