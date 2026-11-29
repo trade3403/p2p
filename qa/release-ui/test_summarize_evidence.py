@@ -61,6 +61,42 @@ class EvidenceTests(unittest.TestCase):
         raw["peer_stability_sample_count"] = 359
         with self.assertRaises(ValueError):
             summarize_release(raw, "windows")
+    def test_24_hour_windows_evidence(self):
+        # Synthetic evidence validates schema and count only.
+        raw = dict(role="windows", passed=True, requested_stability_seconds=86400,
+                   recording_enabled=False, peer_stability_elapsed_seconds=86410,
+                   peer_stability_sample_count=2880, avc_stability_text_verified=True)
+        self.assertEqual(summarize_release(raw, "windows")["peer_stability"]["sample_count"], 2880)
+        raw["peer_stability_elapsed_seconds"] = 86399
+        with self.assertRaises(ValueError):
+            summarize_release(raw, "windows")
+        raw["peer_stability_elapsed_seconds"] = 86410
+        raw["peer_stability_sample_count"] = 2879
+        with self.assertRaises(ValueError):
+            summarize_release(raw, "windows")
+
+    def test_24_hour_android_evidence(self):
+        # Constructed samples exercise validation only, not performance claims.
+        raw = report()
+        raw["requested_stability_seconds"] = 86400
+        raw["recording_enabled"] = False
+        raw.pop("recording")
+        stable = raw["avc_stability"]
+        baseline = stable["baseline"]
+        stable.update(minimum_elapsed_seconds=86400, expected_samples=2880,
+                      elapsed_seconds=86400, rendered_frame_delta=864000,
+                      observed_average_render_fps=10, rtt_min_ms=21, rtt_max_ms=2900)
+        stable["samples"] = [dict(baseline, elapsed_seconds=i*30,
+                                  frames=100+i*300, host_encoded_frames=200+i*300,
+                                  rtt=20+i, viewer_relay_video_bytes=1000+i*1000,
+                                  host_relay_video_bytes=2000+i*1000)
+                             for i in range(1,2881)]
+        result = summarize_release(raw, "android")
+        self.assertEqual(result["stability"]["sample_count"],2880)
+        stable["samples"].pop()
+        with self.assertRaises(ValueError):
+            summarize_release(raw, "android")
+
     def test_three_hour_android_evidence(self):
         raw = report()
         raw["requested_stability_seconds"] = 10800

@@ -43,8 +43,8 @@ COORD_ERROR=None
 MARKER="P2P-V021-PUBLIC-UI-"+os.environ.get("GITHUB_RUN_ID","local")
 PACKAGE="com.p2p.remote.p2p_remote_ui"
 STABILITY_SECONDS=int(os.environ.get("P2P_STABILITY_SECONDS","300"))
-if STABILITY_SECONDS not in (300,1800,10800):
-    raise ValueError("Stability duration must be 300, 1800 or 10800 seconds")
+if STABILITY_SECONDS not in (300,1800,10800,86400):
+    raise ValueError("Stability duration must be 300, 1800, 10800 or 86400 seconds")
 REPORT["requested_stability_seconds"]=STABILITY_SECONDS
 
 def require(value,reason):
@@ -537,7 +537,7 @@ def recovery_step(baseline):
     return verified
 
 def stability_step():
-    """Continuous real AVC observation after reconnect; default 5 min, extended 30 or 180 min."""
+    """Continuous real AVC observation after reconnect; default 5 min, extended 30, 180 or 1440 min."""
     baseline=read_avc_metrics()
     intervals=STABILITY_SECONDS//30
     evidence={"scope":"Continuous post-recovery release UI observation; sampled diagnostics, not continuous photon measurements or 24h proof",
