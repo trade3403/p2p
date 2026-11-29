@@ -531,6 +531,7 @@ where
                             "send": send_timing, "queue_wait": queue_timing,
                             "queue_drops": video_stats.queue_drops.load(Ordering::Relaxed),
                             "encode_stages": video_stats.stages.snapshot(),
+                            "encoder_lifecycle": video_stats.encoder_lifecycle.snapshot(),
                             "frame_work": video_stats.frame_work.snapshot(),
                             "frame_budget_misses": video_stats.frame_budget_misses.load(Ordering::Relaxed),
                         },

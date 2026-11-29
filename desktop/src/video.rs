@@ -26,6 +26,49 @@ pub struct VideoStats {
     // Actual worker iterations and work duration; not delivered video FPS.
     pub frame_work: Timing,
     pub frame_budget_misses: AtomicU64,
+    pub encoder_lifecycle: EncoderLifecycle,
+}
+
+// Last successfully initialized AVC configuration, not measured throughput.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub struct EncoderLifecycleSample {
+    pub applied_bps: u32,
+    pub applied_fps: u32,
+    pub successful_initializations: u64,
+    pub rebuilds: u64,
+    pub configuration_switches: u64,
+    pub successful_init_us: u64,
+}
+#[derive(Default)]
+pub struct EncoderLifecycle(std::sync::Mutex<EncoderLifecycleSample>);
+impl EncoderLifecycle {
+    pub fn snapshot(&self) -> EncoderLifecycleSample {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    #[cfg(any(windows,test))]
+    fn initialized(&self, profile: (u32,u32), elapsed_us: u64) {
+        let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if s.successful_initializations > 0 {
+            s.rebuilds += 1;
+            if (s.applied_bps,s.applied_fps) != profile { s.configuration_switches += 1; }
+        }
+        s.applied_bps = profile.0;
+        s.applied_fps = profile.1;
+        s.successful_initializations += 1;
+        s.successful_init_us += elapsed_us;
+    }
+}
+#[cfg(test)]
+#[test]
+fn encoder_lifecycle_counts_successful_rebuilds_and_profile_switches() {
+    let lifecycle = EncoderLifecycle::default();
+    assert_eq!(lifecycle.snapshot().successful_initializations,0);
+    lifecycle.initialized((1_000_000,24),100);
+    lifecycle.initialized((1_000_000,24),200);
+    lifecycle.initialized((600_000,12),300);
+    let s = lifecycle.snapshot();
+    assert_eq!((s.applied_bps,s.applied_fps),(600_000,12));
+    assert_eq!((s.successful_initializations,s.rebuilds,s.configuration_switches,s.successful_init_us),(3,2,1,600));
 }
 
 // Actual operations, not estimates. Zero samples means unobserved.
@@ -461,7 +504,9 @@ fn capture(
             let init=Instant::now();
             *gpu=GpuEncoder::new(geometry,profile,bounded_dimensions(info.width,info.height,full_hd));
             stats.stages.encoder_init.record(init);
-            if gpu.is_none(){*gpu_failed=true;}
+            if gpu.is_none(){*gpu_failed=true;} else {
+                stats.encoder_lifecycle.initialized(profile,init.elapsed().as_micros().min(u64::MAX as u128) as u64);
+            }
         }
         if let Some(g)=gpu.as_mut() {
             let (w,h)=g.size;
@@ -548,7 +593,9 @@ fn capture(
             let init=Instant::now();
             *hardware=crate::mf_encoder::HardwareEncoder::new(w,h,profile.1,profile.0);
             stats.stages.encoder_init.record(init);
-            if hardware.is_none() { *hardware_failed=true; }
+            if hardware.is_none() { *hardware_failed=true; } else {
+                stats.encoder_lifecycle.initialized(profile,init.elapsed().as_micros().min(u64::MAX as u128) as u64);
+            }
         }
         if let Some(hw)=hardware.as_mut() {
             if let Some(bytes)=hw.encode(image.as_raw(),reused,&stats.stages) {
@@ -576,6 +623,7 @@ fn capture(
             let created=Encoder::with_api_config(OpenH264API::from_source(), options);
             stats.stages.encoder_init.record(init);
             *encoder = Some(created?);
+            stats.encoder_lifecycle.initialized(profile,init.elapsed().as_micros().min(u64::MAX as u128) as u64);
         }
         if reused && cache.yuv.current().is_some() {
             stats.yuv_cache_hits.fetch_add(1,Ordering::Relaxed);
