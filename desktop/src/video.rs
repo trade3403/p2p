@@ -26,6 +26,7 @@ pub struct VideoStats {
     // Actual worker iterations and work duration; not delivered video FPS.
     pub frame_work: Timing,
     pub frame_budget_misses: AtomicU64,
+    pub capture_backpressure_skips: AtomicU64,
     pub encoder_lifecycle: EncoderLifecycle,
 }
 
@@ -283,6 +284,23 @@ fn frame_pacing_has_precise_period_and_no_catchup_debt() {
         (Duration::from_nanos(32_333_334), false));
 }
 
+#[cfg(test)]
+#[test]
+fn queue_reservation_prevents_capture_without_capacity() {
+    let (tx, mut rx) = mpsc::channel(2);
+    let first = tx.try_reserve().unwrap();
+    let second = tx.try_reserve().unwrap();
+    assert!(matches!(tx.try_reserve(), Err(mpsc::error::TrySendError::Full(_))));
+    first.send(1u32);
+    drop(second);
+    let next = tx.try_reserve().unwrap();
+    next.send(2);
+    assert_eq!(rx.try_recv().unwrap(),1);
+    assert_eq!(rx.try_recv().unwrap(),2);
+    rx.close();
+    assert!(matches!(tx.try_reserve(), Err(mpsc::error::TrySendError::Closed(_))));
+}
+
 // Apply reductions immediately. Coalesce recovery increases within six seconds
 // of the previous applied profile change; an existing mandatory reset can apply
 // the pending profile without introducing another encoder restart.
@@ -399,24 +417,31 @@ pub fn spawn_frames(
                 previous_epoch = Some(frame_epoch);
             }
 
+            // Reserve before capture: a full queue must not cause expensive
+            // encoding of an access unit that cannot be delivered. No GOP
+            // state advances on this path. Keep the reset handling above.
+            let permit = match tx.try_reserve() {
+                Ok(permit) => permit,
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    stats.capture_backpressure_skips.fetch_add(1, Ordering::Relaxed);
+                    // Preserve the existing congestion signal, but distinguish
+                    // a skipped capture from a dropped encoded access unit.
+                    stats.queue_drops.fetch_add(1, Ordering::Relaxed);
+                    drops.fetch_add(1, Ordering::Relaxed);
+                    let work = started.elapsed();
+                    let (delay, missed) = frame_pacing(frame_budget(active_h264, profile.1), work);
+                    stats.frame_work.record_us(work.as_micros().min(u64::MAX as u128) as u64);
+                    if missed { stats.frame_budget_misses.fetch_add(1, Ordering::Relaxed); }
+                    if !delay.is_zero() { thread::sleep(delay); }
+                    continue;
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => break,
+            };
             match capture(selected, active_h264, full_hd, profile, &mut encoder, &mut hardware,
                           &mut hardware_failed, &actual_encoder, &mut desktop_capture, &mut pixels, &mut gpu, &mut gpu_failed, &stats) {
                 Ok(Some(frame)) => {
                     frames_since_reset += 1;
-                    match tx.try_send((frame_epoch, Instant::now(), frame)) {
-                        Ok(()) => (),
-                        Err(mpsc::error::TrySendError::Full(_)) => {
-                            drops.fetch_add(1, Ordering::Relaxed);
-                            stats.queue_drops.fetch_add(1, Ordering::Relaxed);
-                            // Never keep a GOP with missing P frames. Restart so
-                            // the next video access unit contains SPS/PPS + IDR.
-                            encoder = None;
-                            hardware = None;
-                            gpu=None;
-                            frames_since_reset = 0;
-                        }
-                        Err(mpsc::error::TrySendError::Closed(_)) => break,
-                    }
+                    permit.send((frame_epoch, Instant::now(), frame));
                 }
                 Ok(None) => (),
                 Err(_) => {

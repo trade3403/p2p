@@ -530,6 +530,7 @@ where
                             "capture": capture_timing, "encode": encode_timing,
                             "send": send_timing, "queue_wait": queue_timing,
                             "queue_drops": video_stats.queue_drops.load(Ordering::Relaxed),
+                            "capture_backpressure_skips": video_stats.capture_backpressure_skips.load(Ordering::Relaxed),
                             "encode_stages": video_stats.stages.snapshot(),
                             "encoder_lifecycle": video_stats.encoder_lifecycle.snapshot(),
                             "frame_work": video_stats.frame_work.snapshot(),
