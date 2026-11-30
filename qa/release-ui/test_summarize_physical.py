@@ -132,6 +132,22 @@ class PairedSeriesTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 summarize_gpu(g)
 
+    def test_lan_video_diagnostics_and_rtt_nearest_rank(self):
+        h,v=series("host"),series("viewer")
+        for i,s in enumerate(v["samples"]):
+            s["metrics"]["rtt_ms"]=[3,4,5,6,7,80][i]
+        r=summarize(h,v,"lan")["lan_video_diagnostics"]
+        self.assertTrue(r["observed_lan_window"])
+        self.assertTrue(r["paired_utc_overlap_at_least_10_seconds"])
+        self.assertEqual(r["host_relay_video_bytes_delta"],0)
+        self.assertEqual(r["viewer_relay_video_bytes_delta"],0)
+        self.assertEqual(r["host_relay_suppressed_frames_delta"],5)
+        self.assertEqual(r["viewer_rtt_p95_ms"],80)
+        self.assertEqual(r["viewer_rtt_sample_count"],6)
+        r=summarize(series("host","relay"),series("viewer","relay"),"relay")["lan_video_diagnostics"]
+        self.assertFalse(r["observed_lan_window"])
+        self.assertGreater(r["host_relay_video_bytes_delta"],0)
+
     def test_both_transports(self):
         for transport in ("lan", "relay"):
             r = summarize(series("host",transport),series("viewer",transport),transport)

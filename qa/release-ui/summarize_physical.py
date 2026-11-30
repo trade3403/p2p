@@ -169,7 +169,9 @@ def analyze(series, role, transport):
                       avc_output_interval_max_per_second=max(output_rates),
                       avc_output_intervals_below_30=sum(rate < 30 for rate in output_rates),
                       rtt_observation_min_ms=min(rtts), rtt_observation_max_ms=max(rtts),
-                      rtt_observation_mean_ms=sum(rtts) / len(rtts))
+                      rtt_observation_mean_ms=sum(rtts) / len(rtts),
+                      rtt_observation_count=len(rtts),
+                      rtt_observation_p95_ms=sorted(rtts)[math.ceil(.95 * len(rtts))-1])
     result["resources"] = summarize_resources(samples, role)
     if role == "viewer":
         # Report coincident backend observations only, not independent device proof.
@@ -317,6 +319,16 @@ def summarize(host, viewer, transport, host_gpu=None):
         "physical_device_acceptance_verified": False,
         "recording_enabled": False,
         "utc_overlap_hint_ms": overlap,
+        "lan_video_diagnostics": {
+            "observed_lan_window": transport == "lan",
+            "host_relay_video_bytes_delta": h["counter_deltas"]["host_relay_video_bytes"],
+            "viewer_relay_video_bytes_delta": v["counter_deltas"]["viewer_relay_video_bytes"],
+            "host_relay_suppressed_frames_delta": h["counter_deltas"]["host_relay_suppressed_frames"],
+            "paired_utc_overlap_at_least_10_seconds": overlap >= MIN_WINDOW_MS,
+            "viewer_rtt_p95_ms": v["rtt_observation_p95_ms"],
+            "viewer_rtt_sample_count": v["rtt_observation_count"],
+            "rtt_scope": "sampled diagnostic RTT, not display or one-way latency",
+        },
         "hardware_encode_diagnostic_gate": hardware_gate,
         "full_hd_30_diagnostic_gate": {"checks": full_hd_checks,
             "passed": all(full_hd_checks.values()), "physical_device_acceptance_verified": False},
