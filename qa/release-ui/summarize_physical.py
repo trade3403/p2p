@@ -176,6 +176,20 @@ def analyze(series, role, transport):
         joint = sum(s["metrics"].get("video_encoder") in (
             "Media Foundation D3D11 texture", "Media Foundation hardware")
             and s["metrics"].get("decoder_backend_class") == "hardware" for s in samples)
+        dimensions = []
+        for s in samples:
+            m = s["metrics"]
+            w, h = m.get("avc_output_width"), m.get("avc_output_height")
+            require((w is None and h is None) or
+                    (type(w) is int and type(h) is int and 0 < w <= 8192 and 0 < h <= 8192),
+                    "invalid AVC output dimensions")
+            dimensions.append(None if w is None else (w, h))
+        result["avc_output_size_missing_samples"] = dimensions.count(None)
+        result["avc_output_size_sample_counts"] = {
+            f"{w}x{h}": dimensions.count((w, h))
+            for w, h in sorted(set(v for v in dimensions if v is not None))
+        }
+        result["avc_full_hd_samples"] = dimensions.count((1920, 1080))
         result["joint_hardware_backend_samples"] = joint
         result["joint_hardware_backend_all_samples"] = joint == len(samples)
         negotiation = [s["metrics"].get("full_hd_negotiation") for s in samples]
@@ -287,6 +301,14 @@ def summarize(host, viewer, transport, host_gpu=None):
         h["external_gpu_engine_observations"] = summarize_gpu(host_gpu, hs, he)
     # UTC is only a rough correlation aid; device clocks are not synchronized here.
     overlap = max(0, int((min(he, ve) - max(hs, vs)).total_seconds() * 1000))
+    hardware_gate = hardware_encode_checks(v, host_gpu, hs, he, vs, ve)
+    full_hd_checks = {
+        "hardware_encode_diagnostic_gate_passed": hardware_gate["passed"],
+        "all_samples_report_joint_hardware_backends": v["joint_hardware_backend_all_samples"],
+        "all_samples_report_1920x1080_output": v["avc_full_hd_samples"] == v["sample_count"],
+        "average_decoder_output_at_least_30": v["avc_output_per_second"] >= 30,
+        "every_observed_interval_at_least_30": v["avc_output_intervals_below_30"] == 0,
+    }
     return {
         "schema_version": 1,
         "scope": "imported diagnostic series; device provenance and same session not independently verified",
@@ -295,7 +317,9 @@ def summarize(host, viewer, transport, host_gpu=None):
         "physical_device_acceptance_verified": False,
         "recording_enabled": False,
         "utc_overlap_hint_ms": overlap,
-        "hardware_encode_diagnostic_gate": hardware_encode_checks(v, host_gpu, hs, he, vs, ve),
+        "hardware_encode_diagnostic_gate": hardware_gate,
+        "full_hd_30_diagnostic_gate": {"checks": full_hd_checks,
+            "passed": all(full_hd_checks.values()), "physical_device_acceptance_verified": False},
         "host": h,
         "viewer": v,
         "limitations": [
@@ -320,6 +344,8 @@ def main():
     parser.add_argument("--host-gpu", type=Path)
     parser.add_argument("--require-hardware-encode", action="store_true",
                         help="Require hardware encoder observations and overlapping positive VideoEncode samples")
+    parser.add_argument("--require-full-hd-30", action="store_true",
+                        help="Require observed 1920x1080, hardware backends and decoder output >=30/s")
     args = parser.parse_args()
     inputs = [args.host, args.viewer] + ([args.host_gpu] if args.host_gpu else [])
     if args.output.resolve() in [p.resolve() for p in inputs]:
@@ -335,6 +361,8 @@ def main():
     args.output.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     if args.require_hardware_encode and not result["hardware_encode_diagnostic_gate"]["passed"]:
         parser.exit(2, "Hardware encode diagnostic gate not satisfied. See summary.\n")
+    if args.require_full_hd_30 and not result["full_hd_30_diagnostic_gate"]["passed"]:
+        parser.exit(2, "Full HD 30 diagnostic gate not satisfied. See summary.\n")
 
 
 if __name__ == "__main__":

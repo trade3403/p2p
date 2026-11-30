@@ -87,6 +87,28 @@ class PairedSeriesTests(unittest.TestCase):
         self.assertFalse(gate()["passed"])
         self.assertFalse(summarize(h,v,"lan")["hardware_encode_diagnostic_gate"]["passed"])
 
+    def test_full_hd_30_gate(self):
+        h,v,g=series("host"),series("viewer"),gpu_series()
+        for i,s in enumerate(v["samples"]):
+            s["metrics"].update(video_encoder="Media Foundation hardware",
+                decoder_backend_class="hardware", avc_output_width=1920,
+                avc_output_height=1080, avc_rendered_frames=10+i*60)
+        for s in g["samples"]:
+            s.update(status="measured",engine_percentages=[10],
+                     video_encode_engine_percentages=[10])
+        def gate():
+            return summarize(h,v,"lan",g)["full_hd_30_diagnostic_gate"]
+        self.assertTrue(gate()["passed"])
+        self.assertFalse(gate()["physical_device_acceptance_verified"])
+        v["samples"][2]["metrics"]["avc_output_height"]=720
+        self.assertFalse(gate()["passed"])
+        v["samples"][2]["metrics"]["avc_output_height"]=1080
+        v["samples"][2]["metrics"]["avc_rendered_frames"]-=1
+        self.assertFalse(gate()["passed"])
+        v["samples"][2]["metrics"]["avc_output_height"]=None
+        with self.assertRaises(ValueError):
+            gate()
+
     def test_unavailable_gpu_is_not_zero(self):
         g=gpu_series()
         for s in g["samples"]:
