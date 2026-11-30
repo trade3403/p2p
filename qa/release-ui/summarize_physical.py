@@ -311,6 +311,13 @@ def summarize(host, viewer, transport, host_gpu=None):
         "average_decoder_output_at_least_30": v["avc_output_per_second"] >= 30,
         "every_observed_interval_at_least_30": v["avc_output_intervals_below_30"] == 0,
     }
+    lan_checks = {
+        "lan_transport_observed": transport == "lan",
+        "paired_utc_overlap_at_least_10_seconds": overlap >= MIN_WINDOW_MS,
+        "host_relay_video_bytes_zero": h["counter_deltas"]["host_relay_video_bytes"] == 0,
+        "viewer_relay_video_bytes_zero": v["counter_deltas"]["viewer_relay_video_bytes"] == 0,
+        "host_relay_suppression_observed": h["counter_deltas"]["host_relay_suppressed_frames"] > 0,
+    }
     return {
         "schema_version": 1,
         "scope": "imported diagnostic series; device provenance and same session not independently verified",
@@ -328,6 +335,14 @@ def summarize(host, viewer, transport, host_gpu=None):
             "viewer_rtt_p95_ms": v["rtt_observation_p95_ms"],
             "viewer_rtt_sample_count": v["rtt_observation_count"],
             "rtt_scope": "sampled diagnostic RTT, not display or one-way latency",
+        },
+        "lan_diagnostic_gate": {"checks": lan_checks, "passed": all(lan_checks.values())},
+        "release_diagnostic_readiness": {
+            "passed": all(full_hd_checks.values()) and all(lan_checks.values()),
+            "physical_display_latency_verified": False,
+            "physical_display_fps_verified": False,
+            "24_hour_soak_verified": False,
+            "release_acceptance_verified": False,
         },
         "hardware_encode_diagnostic_gate": hardware_gate,
         "full_hd_30_diagnostic_gate": {"checks": full_hd_checks,
@@ -358,6 +373,8 @@ def main():
                         help="Require hardware encoder observations and overlapping positive VideoEncode samples")
     parser.add_argument("--require-full-hd-30", action="store_true",
                         help="Require observed 1920x1080, hardware backends and decoder output >=30/s")
+    parser.add_argument("--require-release-diagnostics", action="store_true",
+                        help="Require Full HD 30 and LAN diagnostic gates; not release certification")
     args = parser.parse_args()
     inputs = [args.host, args.viewer] + ([args.host_gpu] if args.host_gpu else [])
     if args.output.resolve() in [p.resolve() for p in inputs]:
@@ -375,6 +392,8 @@ def main():
         parser.exit(2, "Hardware encode diagnostic gate not satisfied. See summary.\n")
     if args.require_full_hd_30 and not result["full_hd_30_diagnostic_gate"]["passed"]:
         parser.exit(2, "Full HD 30 diagnostic gate not satisfied. See summary.\n")
+    if args.require_release_diagnostics and not result["release_diagnostic_readiness"]["passed"]:
+        parser.exit(2, "Release diagnostic gates not satisfied. See summary.\n")
 
 
 if __name__ == "__main__":

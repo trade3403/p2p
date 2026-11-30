@@ -109,6 +109,25 @@ class PairedSeriesTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             gate()
 
+    def test_release_diagnostic_readiness_is_not_certification(self):
+        h,v,g=series("host"),series("viewer"),gpu_series()
+        for i,s in enumerate(v["samples"]):
+            s["metrics"].update(video_encoder="Media Foundation hardware",
+                decoder_backend_class="hardware", avc_output_width=1920,
+                avc_output_height=1080, avc_rendered_frames=10+i*60)
+        for s in g["samples"]:
+            s.update(status="measured",engine_percentages=[10],
+                     video_encode_engine_percentages=[10])
+        r=summarize(h,v,"lan",g)["release_diagnostic_readiness"]
+        self.assertTrue(r["passed"])
+        self.assertFalse(r["release_acceptance_verified"])
+        self.assertFalse(r["physical_display_latency_verified"])
+        self.assertFalse(r["24_hour_soak_verified"])
+        for s in h["samples"]:
+            s["metrics"]["host_relay_suppressed_frames"]=0
+        self.assertFalse(summarize(h,v,"lan",g)["release_diagnostic_readiness"]["passed"])
+        self.assertFalse(summarize(h,v,"lan")["release_diagnostic_readiness"]["passed"])
+
     def test_unavailable_gpu_is_not_zero(self):
         g=gpu_series()
         for s in g["samples"]:
