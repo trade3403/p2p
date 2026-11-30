@@ -526,7 +526,7 @@ def recovery_step(baseline):
     target=await_message("recovery_target",seconds=45)
     b=find_android("p2p_remote_video",enabled=False)
     adb("shell","input","tap",*remote_point(b,target["edit"]))
-    android_tap("远程输入文字")
+    android_tap("远程输入文字",identifier="p2p_remote_text_action")
     android_field("远程文字内容","-RECOVERED",identifier="p2p_remote_text")
     android_tap("发送远程文字")
     send("recovery_text_sent")
@@ -583,7 +583,7 @@ def stability_step():
     target=await_message("stability_target",seconds=45)
     b=find_android("p2p_remote_video",enabled=False)
     adb("shell","input","tap",*remote_point(b,target["edit"]))
-    android_tap("远程输入文字")
+    android_tap("远程输入文字",identifier="p2p_remote_text_action")
     android_field("远程文字内容","-STABLE",identifier="p2p_remote_text")
     android_tap("发送远程文字")
     send("stability_text_sent")
@@ -633,9 +633,14 @@ def android():
         except AssertionError:
             snapshot(android_capture,"fullscreen-entry-failed")
             raise
+        try:
+            find_android("退出全屏",seconds=45)
+            find_android("p2p_remote_video",enabled=False)
+            find_android("远程输入文字",seconds=45,identifier="p2p_remote_text_action")
+        except AssertionError:
+            snapshot(android_capture,"fullscreen-readiness-failed")
+            raise
         send("connected")
-        find_android("远程输入文字",seconds=45)
-        find_android("p2p_remote_video",enabled=False)
         passed("Real numeric pairing and first video in the release Flutter UI")
         require(android_capture().width>android_capture().height,"Android full-screen did not rotate to landscape")
         STAGE="desktop"
@@ -659,7 +664,7 @@ def android():
         STAGE="text"
         b=find_android("p2p_remote_video",enabled=False)
         adb("shell","input","tap",*remote_point(b,moved["edit"]))
-        android_tap("远程输入文字")
+        android_tap("远程输入文字",identifier="p2p_remote_text_action")
         snapshot(android_capture,"03a-landscape-text-form")
         android_field("远程文字内容",MARKER,identifier="p2p_remote_text")
         snapshot(android_capture,"03b-landscape-text-entered")

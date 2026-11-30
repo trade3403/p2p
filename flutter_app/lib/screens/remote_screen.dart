@@ -482,10 +482,13 @@ class _RemoteScreenState extends State<RemoteScreen> {
                         onPressed: () => _showVideoMetrics(routeContext),
                         child: const Text('视频性能'),
                       ),
-                      TextButton(
-                        onPressed: _controller.viewerConnected && _controller.viewerAllowsInput
-                            ? () => _fullscreenText(routeContext) : null,
-                        child: const Text('远程输入文字'),
+                      Semantics(
+                        identifier: 'p2p_remote_text_action',
+                        child: TextButton(
+                          onPressed: _controller.viewerConnected && _controller.viewerAllowsInput
+                              ? () => _fullscreenText(routeContext) : null,
+                          child: const Text('远程输入文字'),
+                        ),
                       ),
                       TextButton(
                         onPressed: _controller.viewerRequested || _controller.viewerConnected
