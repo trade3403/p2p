@@ -114,6 +114,7 @@ def analyze(series, role, transport):
         counters.append("host_relay_suppressed_frames")
     points = []
     rtts = []
+    output_rates = []
     for sample in samples:
         require(isinstance(sample, dict) and type(sample.get("schema_version")) is int
                 and sample["schema_version"] == 1
@@ -147,6 +148,7 @@ def analyze(series, role, transport):
         if role == "viewer":
             require(delta["avc_rendered_frames"] > 0, "no AVC decoder output")
             require(delta["relay_retry_events"] == 0, "relay retry during stable window")
+            output_rates.append(delta["avc_rendered_frames"] * 1000 / (b_ms - a_ms))
         for key, value in delta.items():
             totals[key] += value
     duration = points[-1][0] - points[0][0]
@@ -161,9 +163,20 @@ def analyze(series, role, transport):
     }
     if role == "viewer":
         result.update(avc_output_per_second=totals["avc_rendered_frames"] * 1000 / duration,
+                      avc_output_interval_count=len(output_rates),
+                      avc_output_interval_min_per_second=min(output_rates),
+                      avc_output_interval_max_per_second=max(output_rates),
+                      avc_output_intervals_below_30=sum(rate < 30 for rate in output_rates),
                       rtt_observation_min_ms=min(rtts), rtt_observation_max_ms=max(rtts),
                       rtt_observation_mean_ms=sum(rtts) / len(rtts))
     result["resources"] = summarize_resources(samples, role)
+    if role == "viewer":
+        # Report coincident backend observations only, not independent device proof.
+        joint = sum(s["metrics"].get("video_encoder") in (
+            "Media Foundation D3D11 texture", "Media Foundation hardware")
+            and s["metrics"].get("decoder_backend_class") == "hardware" for s in samples)
+        result["joint_hardware_backend_samples"] = joint
+        result["joint_hardware_backend_all_samples"] = joint == len(samples)
     return result, points[0][1], points[-1][1]
 
 
@@ -241,6 +254,7 @@ def summarize(host, viewer, transport, host_gpu=None):
             "Host and viewer windows are independent; UTC overlap does not establish synchronization or session identity.",
             "Video counters are application transport counters, not NIC traffic; packet rate and decoder output are not display FPS.",
             "RTT is not display latency. Process CPU uses one-core percent (may exceed 100); RSS is not total system RAM. Aggregate GPU utilization unavailable; optional Windows GPU-engine observations are separately scoped.",
+            "Interval AVC output is derived from decoder counters; below-30 intervals are descriptive, not a display-FPS acceptance gate.",
             "Backend classes are reported observations, not independent hardware provenance; host encoder classification is viewer metadata, not a global host backend.",
         ],
     }

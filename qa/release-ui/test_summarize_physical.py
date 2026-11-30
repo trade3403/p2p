@@ -124,6 +124,23 @@ class PairedSeriesTests(unittest.TestCase):
         self.assertEqual(r["host"]["duration_ms"],10000)
         self.assertEqual(r["viewer"]["duration_ms"],10500)
 
+    def test_interval_output_and_joint_hardware_observations(self):
+        h,v=series("host"),series("viewer")
+        counts=[10,70,130,132,192,252]
+        for i,s in enumerate(v["samples"]):
+            s["metrics"].update(avc_rendered_frames=counts[i],
+                video_encoder="Media Foundation D3D11 texture", decoder_backend_class="hardware")
+        r=summarize(h,v,"lan")["viewer"]
+        self.assertEqual(r["avc_output_interval_count"],5)
+        self.assertEqual(r["avc_output_interval_min_per_second"],1)
+        self.assertEqual(r["avc_output_interval_max_per_second"],30)
+        self.assertEqual(r["avc_output_intervals_below_30"],1)
+        self.assertTrue(r["joint_hardware_backend_all_samples"])
+        v["samples"][2]["metrics"]["decoder_backend_class"]=None
+        r=summarize(h,v,"lan")["viewer"]
+        self.assertEqual(r["joint_hardware_backend_samples"],5)
+        self.assertFalse(r["joint_hardware_backend_all_samples"])
+
     def test_bad_metrics(self):
         for key,value in (("viewer_lan_video_bytes",False),("viewer_lan_video_bytes",None),
                           ("viewer_lan_video_bytes",0),("viewer_lan_video_bytes",2100),
