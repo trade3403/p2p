@@ -141,6 +141,21 @@ class PairedSeriesTests(unittest.TestCase):
         self.assertEqual(r["joint_hardware_backend_samples"],5)
         self.assertFalse(r["joint_hardware_backend_all_samples"])
 
+    def test_full_hd_policy_coverage(self):
+        h,v=series("host"),series("viewer")
+        for s,state in zip(v["samples"],["legacy","requested","active","active","downgraded",None]):
+            s["metrics"].update(full_hd_state=state, full_hd_negotiation=True)
+        v["samples"][-1]["metrics"]["full_hd_negotiation"]=None
+        r=summarize(h,v,"lan")["viewer"]
+        self.assertEqual(r["resources"]["full_hd_state_sample_counts"],
+                         {"legacy":1,"requested":1,"active":2,"downgraded":1})
+        self.assertEqual(r["resources"]["full_hd_state_missing_samples"],1)
+        self.assertEqual(r["full_hd_negotiation_supported_samples"],5)
+        self.assertEqual(r["full_hd_negotiation_missing_samples"],1)
+        v["samples"][0]["metrics"]["full_hd_negotiation"]=1
+        with self.assertRaises(ValueError):
+            summarize(h,v,"lan")
+
     def test_bad_metrics(self):
         for key,value in (("viewer_lan_video_bytes",False),("viewer_lan_video_bytes",None),
                           ("viewer_lan_video_bytes",0),("viewer_lan_video_bytes",2100),

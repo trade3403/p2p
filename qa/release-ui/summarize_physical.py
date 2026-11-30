@@ -81,6 +81,7 @@ def summarize_resources(samples, role):
                               "OpenH264 software", "JPEG"),
             "capture_backend": ("DXGI", "screenshots compatibility"),
             "decoder_backend_class": ("hardware", "software"),
+            "full_hd_state": ("legacy", "requested", "active", "downgraded"),
         }
         for key, allowed in enums.items():
             values = [s["metrics"].get(key) for s in samples]
@@ -177,6 +178,10 @@ def analyze(series, role, transport):
             and s["metrics"].get("decoder_backend_class") == "hardware" for s in samples)
         result["joint_hardware_backend_samples"] = joint
         result["joint_hardware_backend_all_samples"] = joint == len(samples)
+        negotiation = [s["metrics"].get("full_hd_negotiation") for s in samples]
+        require(all(v is None or type(v) is bool for v in negotiation), "invalid Full HD capability")
+        result["full_hd_negotiation_supported_samples"] = sum(v is True for v in negotiation)
+        result["full_hd_negotiation_missing_samples"] = sum(v is None for v in negotiation)
     return result, points[0][1], points[-1][1]
 
 
@@ -254,6 +259,7 @@ def summarize(host, viewer, transport, host_gpu=None):
             "Host and viewer windows are independent; UTC overlap does not establish synchronization or session identity.",
             "Video counters are application transport counters, not NIC traffic; packet rate and decoder output are not display FPS.",
             "RTT is not display latency. Process CPU uses one-core percent (may exceed 100); RSS is not total system RAM. Aggregate GPU utilization unavailable; optional Windows GPU-engine observations are separately scoped.",
+            "Full HD policy state and negotiation capability are reported diagnostics, not measured output dimensions or display FPS.",
             "Interval AVC output is derived from decoder counters; below-30 intervals are descriptive, not a display-FPS acceptance gate.",
             "Backend classes are reported observations, not independent hardware provenance; host encoder classification is viewer metadata, not a global host backend.",
         ],

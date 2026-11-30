@@ -77,6 +77,14 @@ String exportPerformanceSnapshot(Map<String, dynamic> snapshot,
       ? snapshot['video_encoder'] : null;
   metrics['capture_backend'] = current && captureBackends.contains(snapshot['capture_backend'])
       ? snapshot['capture_backend'] : null;
+  final fullHdState = snapshot['full_hd_state'];
+  final fullHdNegotiation = snapshot['full_hd_negotiation'];
+  metrics['full_hd_state'] = current &&
+      snapshot['active_video_codec'] == 'H264' &&
+      ['legacy', 'requested', 'active', 'downgraded'].contains(fullHdState)
+      ? fullHdState : null;
+  metrics['full_hd_negotiation'] = current && fullHdNegotiation is bool
+      ? fullHdNegotiation : null;
   final decoderHardware = snapshot['avc_decoder_hardware'];
   metrics['decoder_backend_class'] = snapshot['viewer_connected'] == true &&
       snapshot['active_video_codec'] == 'H264' &&

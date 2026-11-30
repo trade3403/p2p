@@ -4,6 +4,24 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:p2p_remote_ui/services/performance_export.dart';
 
 void main() {
+  test('Full HD diagnostics are allowlisted and require current metadata', () {
+    final snapshot = <String, dynamic>{
+      'viewer_connected': true, 'host_metadata_current': true,
+      'active_video_codec': 'H264', 'full_hd_state': 'active',
+      'full_hd_negotiation': true,
+    };
+    Map metrics() => (jsonDecode(exportPerformanceSnapshot(snapshot,
+        capturedAt: DateTime.utc(2026))) as Map)['metrics'] as Map;
+    expect(metrics()['full_hd_state'], 'active');
+    expect(metrics()['full_hd_negotiation'], true);
+    snapshot['full_hd_state'] = 'PRIVATE_MARKER';
+    expect(metrics()['full_hd_state'], isNull);
+    snapshot['full_hd_state'] = 'requested';
+    snapshot['host_metadata_current'] = false;
+    expect(metrics()['full_hd_state'], isNull);
+    expect(metrics()['full_hd_negotiation'], isNull);
+  });
+
   test('exports actual scalar values without inventing missing measurements', () {
     final result = jsonDecode(exportPerformanceSnapshot({
       'rendered_fps': 9.99,
