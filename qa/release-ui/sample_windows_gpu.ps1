@@ -23,6 +23,7 @@ for ($i = 0; $i -lt $Samples; $i++) {
     $queryStart = $clock.ElapsedMilliseconds
     $status = 'provider_unavailable'
     $values = @()
+    $encodeValues = @()
     try {
         $rows = @(Get-CimInstance -Namespace root/cimv2 -ClassName Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -OperationTimeoutSec 5)
         $matching = @($rows | Where-Object { $_.Name -match $pattern })
@@ -36,6 +37,43 @@ for ($i = 0; $i -lt $Samples; $i++) {
                         throw 'Invalid engine percentage'
                     }
                     [int]$value
+                }
+            )
+            $encodeValues = @(
+                foreach ($row in $matching) {
+                    if ($row.Name -match '_engtype_VideoEncode {
+        $status = 'provider_unavailable'
+        $values = @()
+        $encodeValues = @()
+    }
+    Confirm-Target
+    $end = $clock.ElapsedMilliseconds
+    $observations.Add([ordered]@{
+        elapsed_ms = $end
+        captured_at_utc = [DateTime]::UtcNow.ToString('o')
+        query_duration_ms = $end - $queryStart
+        status = $status
+        engine_percentages = @($values)
+        video_encode_engine_percentages = @($encodeValues)
+    })
+    if ($i -lt $Samples - 1) {
+        Start-Sleep -Milliseconds $IntervalMs
+    }
+}
+# Do not export PID, process name, path, adapter identifiers or exception text.
+$report = [ordered]@{
+    schema_version = 1
+    sample_kind = 'windows_process_gpu_engine_series'
+    source = 'windows_cim_formatted_gpu_engine'
+    target_identity_stable = $true
+    nominal_interval_ms = $IntervalMs
+    samples = @($observations.ToArray())
+}
+$json = $report | ConvertTo-Json -Depth 6
+[System.IO.File]::WriteAllText($OutputPath, $json, [System.Text.UTF8Encoding]::new($false))
+) {
+                        [int]$row.UtilizationPercentage
+                    }
                 }
             )
         }

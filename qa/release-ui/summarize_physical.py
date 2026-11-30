@@ -198,6 +198,8 @@ def summarize_gpu(report, host_start=None, host_end=None):
     require(isinstance(samples, list) and 2 <= len(samples) <= MAX_SAMPLES, "invalid GPU sample count")
     statuses = {"measured": 0, "no_matching_engine": 0, "provider_unavailable": 0}
     maxima = []
+    encode_maxima = []
+    encode_field_samples = 0
     points = []
     for sample in samples:
         require(isinstance(sample, dict), "invalid GPU sample")
@@ -217,6 +219,17 @@ def summarize_gpu(report, host_start=None, host_end=None):
         statuses[status] += 1
         if values:
             maxima.append(max(values))
+        if "video_encode_engine_percentages" in sample:
+            encode_field_samples += 1
+            enc = sample["video_encode_engine_percentages"]
+            require(isinstance(enc, list) and all(type(v) is int and 0 <= v <= 100 for v in enc),
+                    "invalid video encode engine percent")
+            remaining = list(values)
+            for value in enc:
+                require(value in remaining, "encode engine not in process observations")
+                remaining.remove(value)
+            if enc:
+                encode_maxima.append(max(enc))
         points.append((elapsed, stamp))
     overlap = None
     if host_start is not None and host_end is not None:
@@ -232,6 +245,10 @@ def summarize_gpu(report, host_start=None, host_end=None):
         "measured_engine_max_percent_min": min(maxima, default=None),
         "measured_engine_max_percent_max": max(maxima, default=None),
         "measured_engine_max_percent_sample_mean": sum(maxima)/len(maxima) if maxima else None,
+        "video_encode_field_sample_count": encode_field_samples,
+        "video_encode_engine_sample_count": len(encode_maxima),
+        "video_encode_engine_positive_sample_count": sum(v > 0 for v in encode_maxima),
+        "video_encode_engine_max_percent": max(encode_maxima, default=None),
         "host_utc_overlap_hint_ms": overlap,
         "host_process_identity_independently_verified": False,
     }
@@ -261,6 +278,7 @@ def summarize(host, viewer, transport, host_gpu=None):
             "RTT is not display latency. Process CPU uses one-core percent (may exceed 100); RSS is not total system RAM. Aggregate GPU utilization unavailable; optional Windows GPU-engine observations are separately scoped.",
             "Full HD policy state and negotiation capability are reported diagnostics, not measured output dimensions or display FPS.",
             "Interval AVC output is derived from decoder counters; below-30 intervals are descriptive, not a display-FPS acceptance gate.",
+            "VideoEncode engine observations are optional process-scoped CIM counters, not proof of the codec, session or physical GPU identity.",
             "Backend classes are reported observations, not independent hardware provenance; host encoder classification is viewer metadata, not a global host backend.",
         ],
     }

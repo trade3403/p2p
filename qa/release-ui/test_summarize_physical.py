@@ -53,6 +53,22 @@ class PairedSeriesTests(unittest.TestCase):
         self.assertFalse(g["host_process_identity_independently_verified"])
         self.assertIsNone(r["viewer"]["resources"]["process_gpu_utilization_percent"])
 
+    def test_video_encode_engine_subset_and_missing(self):
+        g=gpu_series()
+        g["samples"][0]["video_encode_engine_percentages"]=[0]
+        g["samples"][1]["video_encode_engine_percentages"]=[20]
+        g["samples"][2]["video_encode_engine_percentages"]=[]
+        r=summarize_gpu(g)
+        self.assertEqual(r["video_encode_field_sample_count"],3)
+        self.assertEqual(r["video_encode_engine_sample_count"],2)
+        self.assertEqual(r["video_encode_engine_positive_sample_count"],1)
+        self.assertEqual(r["video_encode_engine_max_percent"],20)
+        for invalid in ([99], [20,20], [True], None):
+            g["samples"][1]["video_encode_engine_percentages"]=invalid
+            with self.assertRaises(ValueError):
+                summarize_gpu(g)
+        self.assertIsNone(summarize_gpu(gpu_series())["video_encode_engine_max_percent"])
+
     def test_unavailable_gpu_is_not_zero(self):
         g=gpu_series()
         for s in g["samples"]:
