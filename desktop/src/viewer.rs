@@ -4,7 +4,7 @@ use crate::protocol;
 use anyhow::{anyhow, Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use std::{sync::{atomic::{AtomicBool, Ordering}, Arc, mpsc::{Receiver, Sender}}, time::Duration};
-use tokio_tungstenite::{connect_async, tungstenite::{client::IntoClientRequest, http::HeaderValue, Message}};
+use tokio_tungstenite::{connect_async_with_config, tungstenite::{client::IntoClientRequest, http::HeaderValue, Message}};
 
 pub enum ViewerEvent {
     State(String),
@@ -71,7 +71,7 @@ async fn run(config: &ViewerConfig) -> Result<()> {
         "Authorization",
         HeaderValue::from_str(&format!("Bearer {}", config.token.trim()))?,
     );
-    let (mut socket, _) = tokio::time::timeout(Duration::from_secs(12), connect_async(request))
+    let (mut socket, _) = tokio::time::timeout(Duration::from_secs(12), connect_async_with_config(request, None, true))
         .await.context("WSS connection timeout")??;
     let _ = config.events.send(ViewerEvent::Connected);
     // Windows Viewer is JPEG-only. Send an AES-GCM-authenticated codec request

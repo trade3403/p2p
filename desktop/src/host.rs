@@ -3,7 +3,7 @@ use anyhow::{anyhow, Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use std::{sync::{atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}, Arc, mpsc::Sender}, time::Duration};
-use tokio_tungstenite::{connect_async, tungstenite::{client::IntoClientRequest, http::HeaderValue, Message}};
+use tokio_tungstenite::{connect_async_with_config, tungstenite::{client::IntoClientRequest, http::HeaderValue, Message}};
 
 /// Successful encrypted WebSocket video sends only; excludes handshake,
 /// metadata, UDP, TLS and TCP overhead. Shared across LAN and WSS workers.
@@ -236,7 +236,7 @@ pub(crate) async fn run(config: &HostConfig) -> Result<()> {
         .append_pair("role", "host");
     let mut request = endpoint.as_str().into_client_request()?;
     request.headers_mut().insert("Authorization", HeaderValue::from_str(&format!("Bearer {}", config.relay_token))?);
-    let (socket, _) = tokio::time::timeout(Duration::from_secs(12), connect_async(request))
+    let (socket, _) = tokio::time::timeout(Duration::from_secs(12), connect_async_with_config(request, None, true))
         .await.context("relay connection timed out")??;
     let _relay_lease = RelaySocketLease::open(&config.transport_video);
     let _ = config.messages.send("已连接中转服务器 · 等待已授权 Windows / Android 控制端".into());
