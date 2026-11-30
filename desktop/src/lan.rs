@@ -140,6 +140,9 @@ async fn accept_authorized<'a>(
     if !config.running.load(Ordering::SeqCst) || !config.lan_direct.load(Ordering::SeqCst) {
         return Err(anyhow!("LAN sharing is not active"));
     }
+    // Avoid Nagle delaying small control/heartbeat messages behind video.
+    // Keep the existing authenticated handshake and bounded send behavior.
+    stream.set_nodelay(true).context("LAN TCP_NODELAY setup failed")?;
     let mut socket = tokio::time::timeout(Duration::from_secs(4), accept_async(stream))
         .await.context("LAN websocket handshake timed out")??;
     let incoming = tokio::time::timeout(Duration::from_secs(4), socket.next())
@@ -452,6 +455,7 @@ mod tests {
         let task = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let (socket, key, lease) = accept_authorized(stream, &config).await?;
+            assert!(socket.get_ref().nodelay()?);
             assert!(lease.is_some());
             assert!(config.lan_active.load(Ordering::SeqCst));
             // Hold lease until client closes, proving READY was sent after acquisition.
