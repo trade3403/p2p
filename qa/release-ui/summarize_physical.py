@@ -254,6 +254,32 @@ def summarize_gpu(report, host_start=None, host_end=None):
     }
 
 
+def hardware_encode_checks(viewer, gpu, host_start, host_end, viewer_start, viewer_end):
+    """Conservative diagnostic gate; not independent hardware provenance."""
+    start = max(host_start, viewer_start)
+    end = min(host_end, viewer_end)
+    observed = [] if gpu is None else [
+        s for s in gpu["samples"] if start <= utc(s["captured_at_utc"]) <= end
+    ]
+    positive = sum(any(v > 0 for v in s.get("video_encode_engine_percentages", []))
+                   for s in observed)
+    counts = viewer["resources"]["video_encoder_sample_counts"]
+    hardware_count = sum(counts.get(name, 0) for name in
+                         ("Media Foundation D3D11 texture", "Media Foundation hardware"))
+    checks = {
+        "all_viewer_samples_report_hardware_encoder": hardware_count == viewer["sample_count"],
+        "paired_utc_window_at_least_10_seconds": (end-start).total_seconds() >= 10,
+        "overlapping_gpu_samples_at_least_two": len(observed) >= 2,
+        "overlapping_gpu_fields_complete": bool(observed) and all(
+            "video_encode_engine_percentages" in s for s in observed),
+        "overlapping_positive_encode_samples_at_least_two": positive >= 2,
+    }
+    return {"checks": checks, "passed": all(checks.values()),
+            "overlapping_gpu_sample_count": len(observed),
+            "overlapping_positive_encode_sample_count": positive,
+            "physical_device_acceptance_verified": False}
+
+
 def summarize(host, viewer, transport, host_gpu=None):
     h, hs, he = analyze(host, "host", transport)
     v, vs, ve = analyze(viewer, "viewer", transport)
@@ -269,6 +295,7 @@ def summarize(host, viewer, transport, host_gpu=None):
         "physical_device_acceptance_verified": False,
         "recording_enabled": False,
         "utc_overlap_hint_ms": overlap,
+        "hardware_encode_diagnostic_gate": hardware_encode_checks(v, host_gpu, hs, he, vs, ve),
         "host": h,
         "viewer": v,
         "limitations": [
@@ -291,6 +318,8 @@ def main():
     parser.add_argument("--transport", required=True, choices=("lan", "relay"))
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--host-gpu", type=Path)
+    parser.add_argument("--require-hardware-encode", action="store_true",
+                        help="Require hardware encoder observations and overlapping positive VideoEncode samples")
     args = parser.parse_args()
     inputs = [args.host, args.viewer] + ([args.host_gpu] if args.host_gpu else [])
     if args.output.resolve() in [p.resolve() for p in inputs]:
@@ -304,6 +333,8 @@ def main():
         # Do not print raw report values or paths. No partial success report.
         parser.exit(1, "Invalid or incomplete paired diagnostic evidence.\n")
     args.output.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    if args.require_hardware_encode and not result["hardware_encode_diagnostic_gate"]["passed"]:
+        parser.exit(2, "Hardware encode diagnostic gate not satisfied. See summary.\n")
 
 
 if __name__ == "__main__":

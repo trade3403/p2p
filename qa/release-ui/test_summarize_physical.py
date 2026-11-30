@@ -69,6 +69,24 @@ class PairedSeriesTests(unittest.TestCase):
                 summarize_gpu(g)
         self.assertIsNone(summarize_gpu(gpu_series())["video_encode_engine_max_percent"])
 
+    def test_hardware_encode_gate_requires_overlapping_positive_samples(self):
+        h,v,g=series("host"),series("viewer"),gpu_series()
+        for s in v["samples"]:
+            s["metrics"]["video_encoder"]="Media Foundation hardware"
+        for s in g["samples"]:
+            s.update(status="measured",engine_percentages=[10],
+                     video_encode_engine_percentages=[10])
+        gate=lambda: summarize(h,v,"lan",g)["hardware_encode_diagnostic_gate"]
+        self.assertTrue(gate()["passed"])
+        self.assertFalse(gate()["physical_device_acceptance_verified"])
+        v["samples"][2]["metrics"]["video_encoder"]="OpenH264 software"
+        self.assertFalse(gate()["passed"])
+        v["samples"][2]["metrics"]["video_encoder"]="Media Foundation hardware"
+        for s in g["samples"]:
+            s["captured_at_utc"]=s["captured_at_utc"].replace("T00:", "T01:")
+        self.assertFalse(gate()["passed"])
+        self.assertFalse(summarize(h,v,"lan")["hardware_encode_diagnostic_gate"]["passed"])
+
     def test_unavailable_gpu_is_not_zero(self):
         g=gpu_series()
         for s in g["samples"]:
