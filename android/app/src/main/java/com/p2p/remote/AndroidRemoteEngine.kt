@@ -294,6 +294,8 @@ internal class AndroidRemoteEngine(
         "avc_decoder" to (decoderOutput?.lastOutput?.name ?: ""),
         "avc_decoder_hardware" to decoderOutput?.lastOutput?.hardware,
         "avc_decoder_recovering" to decoderOutput?.recovering,
+        "avc_output_width" to decoderOutput?.lastOutput?.outputWidth?.takeIf { decoderOutput.recovering == false },
+        "avc_output_height" to decoderOutput?.lastOutput?.outputHeight?.takeIf { decoderOutput.recovering == false },
         "avc_decoder_drops" to if(hasVideoSurface) avcDecoder.droppedFrames else 0L,
         "rendered_fps" to renderedFps,
         "measured_video_bps" to measuredBps,

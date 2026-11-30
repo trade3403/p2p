@@ -9,7 +9,8 @@ internal class AvcDecodeQueue(private val capacity: Int = 2) {
     init { require(capacity > 0) }
 
     data class Ticket(val generation: Long, val lossSerial: Long)
-    data class DecoderIdentity(val name: String, val hardware: Boolean?)
+    data class DecoderIdentity(val name: String, val hardware: Boolean?,
+                               val outputWidth: Int? = null, val outputHeight: Int? = null)
     data class OutputState(val lastOutput: DecoderIdentity? = null, val recovering: Boolean = true)
 
     private var generation = 0L

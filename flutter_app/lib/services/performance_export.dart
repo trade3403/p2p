@@ -85,6 +85,15 @@ String exportPerformanceSnapshot(Map<String, dynamic> snapshot,
       ? fullHdState : null;
   metrics['full_hd_negotiation'] = current && fullHdNegotiation is bool
       ? fullHdNegotiation : null;
+  final outputWidth = snapshot['avc_output_width'];
+  final outputHeight = snapshot['avc_output_height'];
+  final validOutputSize = snapshot['viewer_connected'] == true &&
+      snapshot['active_video_codec'] == 'H264' &&
+      snapshot['avc_decoder_recovering'] == false &&
+      outputWidth is int && outputWidth > 0 && outputWidth <= 8192 &&
+      outputHeight is int && outputHeight > 0 && outputHeight <= 8192;
+  metrics['avc_output_width'] = validOutputSize ? outputWidth : null;
+  metrics['avc_output_height'] = validOutputSize ? outputHeight : null;
   final decoderHardware = snapshot['avc_decoder_hardware'];
   metrics['decoder_backend_class'] = snapshot['viewer_connected'] == true &&
       snapshot['active_video_codec'] == 'H264' &&

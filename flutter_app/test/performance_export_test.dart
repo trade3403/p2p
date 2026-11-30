@@ -4,6 +4,23 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:p2p_remote_ui/services/performance_export.dart';
 
 void main() {
+  test('actual AVC output dimensions require a current non-recovering decoder', () {
+    final snapshot = <String, dynamic>{
+      'viewer_connected': true, 'active_video_codec': 'H264',
+      'avc_decoder_recovering': false, 'avc_output_width': 1920,
+      'avc_output_height': 1080,
+    };
+    Map metrics() => (jsonDecode(exportPerformanceSnapshot(snapshot,
+        capturedAt: DateTime.utc(2026))) as Map)['metrics'] as Map;
+    expect(metrics()['avc_output_width'], 1920);
+    expect(metrics()['avc_output_height'], 1080);
+    snapshot['avc_output_height'] = 0;
+    expect(metrics()['avc_output_width'], isNull);
+    snapshot['avc_output_height'] = 1080;
+    snapshot['avc_decoder_recovering'] = true;
+    expect(metrics()['avc_output_height'], isNull);
+  });
+
   test('Full HD diagnostics are allowlisted and require current metadata', () {
     final snapshot = <String, dynamic>{
       'viewer_connected': true, 'host_metadata_current': true,

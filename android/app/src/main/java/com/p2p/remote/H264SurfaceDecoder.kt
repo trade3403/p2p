@@ -205,6 +205,28 @@ internal class H264SurfaceDecoder(
         }
     }
 
+    // Read the actual per-buffer output format, not the requested AVC header.
+    // Cropping excludes codec alignment padding. Missing/invalid format stays unknown.
+    private fun outputDimensions(decoder: MediaCodec, outputId: Int): Pair<Int, Int>? =
+        runCatching {
+            val format = decoder.getOutputFormat(outputId)
+            val w = format.getInteger(MediaFormat.KEY_WIDTH)
+            val h = format.getInteger(MediaFormat.KEY_HEIGHT)
+            val keys = listOf("crop-left", "crop-top", "crop-right", "crop-bottom")
+            val present = keys.count { format.containsKey(it) }
+            if (w <= 0 || h <= 0 || (present != 0 && present != 4)) null
+            else if (present == 0) w to h
+            else {
+                val left = format.getInteger(keys[0])
+                val top = format.getInteger(keys[1])
+                val right = format.getInteger(keys[2])
+                val bottom = format.getInteger(keys[3])
+                if (left < 0 || top < 0 || right < left || bottom < top ||
+                    right >= w || bottom >= h) null
+                else (right-left+1) to (bottom-top+1)
+            }
+        }.getOrNull()
+
     private fun drainOutput(decoder: MediaCodec, g: Long) {
         val info = outputInfo
         repeat(6) {
@@ -215,8 +237,10 @@ internal class H264SurfaceDecoder(
                     if (outputId >= 0) {
                         // A reset cannot occur between the generation check
                         // and submission of this output buffer to the Surface.
+                        val dimensions = if (info.size > 0) outputDimensions(decoder, outputId) else null
                         val rendered = info.size > 0 && admissions.submitOutput(
-                            g, AvcDecodeQueue.DecoderIdentity(codecName, hardware)) {
+                            g, AvcDecodeQueue.DecoderIdentity(codecName, hardware,
+                                dimensions?.first, dimensions?.second)) {
                             decoder.releaseOutputBuffer(outputId, true)
                         }
                         if (!rendered) decoder.releaseOutputBuffer(outputId, false)
